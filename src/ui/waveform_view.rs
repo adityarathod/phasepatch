@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::{
     canvas, div, fill, linear_color_stop, linear_gradient, point, px, rgb, size, App, Bounds, Div,
-    Pixels, Rgba, SharedString, TextAlign, TextRun, Window,
+    Pixels, Rgba, ShapedLine, SharedString, TextAlign, TextRun, Window,
 };
 
 use crate::analysis::{TrackAnalysis, WaveColumn, Waveform};
@@ -397,6 +397,18 @@ fn paint_rect(window: &mut Window, x: f32, y: f32, w: f32, h: f32, color: Rgba) 
     }
 }
 
+fn shape_label(window: &Window, text: SharedString, color: Rgba, font_size: f32) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color: color.into(),
+        ..Default::default()
+    };
+    window
+        .text_system()
+        .shape_line(text, px(font_size), &[run], None)
+}
+
 fn paint_label(
     window: &mut Window,
     cx: &mut App,
@@ -410,16 +422,7 @@ fn paint_label(
     if available < font_size * 1.5 {
         return;
     }
-    let text: SharedString = label.to_owned().into();
-    let run = TextRun {
-        len: text.len(),
-        font: window.text_style().font(),
-        color: color.into(),
-        ..Default::default()
-    };
-    let line = window
-        .text_system()
-        .shape_line(text, px(font_size), &[run], None);
+    let line = shape_label(window, label.to_owned().into(), color, font_size);
     if line.width().as_f32() <= available {
         let _ = line.paint(
             point(px(x), px(y)),
@@ -757,10 +760,18 @@ pub fn detail_plot(
                 if (0.0..=1.0).contains(&fraction) {
                     let left = x + fraction as f32 * w;
                     paint_rect(window, left - 0.5, y, 1., h, TEXT_PRIMARY);
-                    if top_h >= 12. {
-                        let badge = (left - 14.).clamp(x, (x + w - 28.).max(x));
-                        paint_rect(window, badge, y, 28., 12., TEXT_PRIMARY);
-                        paint_label(window, cx, "NOW", badge + 3., y, 25., BG_PLOT, 10.);
+                    let (badge_w, badge_h) = (28., 12.);
+                    if top_h >= badge_h {
+                        let badge_x = (left - badge_w * 0.5).clamp(x, (x + w - badge_w).max(x));
+                        paint_rect(window, badge_x, y, badge_w, badge_h, TEXT_PRIMARY);
+                        let _ = shape_label(window, "NOW".into(), BG_PLOT, 10.).paint(
+                            point(px(badge_x), px(y)),
+                            px(badge_h),
+                            TextAlign::Center,
+                            Some(px(badge_w)),
+                            window,
+                            cx,
+                        );
                     }
                 }
             }
