@@ -3,6 +3,7 @@
 <p align="center">
   <a href="https://github.com/adityarathod/phasepatch/releases/latest">Download</a> ·
   <a href="MACOS_SETUP.md">Setup</a> ·
+  <a href="#example-integrations">Example integrations</a> ·
   <a href="#attribution-and-license">Attribution and license</a>
 </p>
 
@@ -93,6 +94,14 @@ Sibling `.EXT` and `.2EX` files are discovered automatically.
 The local status in Patch reports the instance's initialization, local sends/writes or Link session commits, and errors. Successful UDP transmission means the local socket accepted a packet. Remote receipt is unverified. Link peer count indicates visible peers and does not establish their synchronization accuracy.
 
 When the source stops, disconnects or reconnects, the local transport display is invalidated. Source-driven OSC and sACN updates stop until tracking resumes, so receivers may retain their last values. Files retain their previous on-disk contents. An enabled Link session continues free-running at its last tempo without new advancing Rekordbox beats. Disable a route in Patch to close its local instance.
+
+## Example integrations
+
+### TouchDesigner
+
+Phasepatch can send live Rekordbox timing and track information to TouchDesigner over OSC. The reference architecture uses the default local OSC destination of `127.0.0.1:4460` and a single OSC In DAT to route the messages to visual parameters. See [OSC configuration](#open-sound-control-osc) for additional message addresses and settings.
+
+![Rekordbox to TouchDesigner reference architecture, showing Phasepatch reading process memory and analysis files and routing OSC timing and metadata to TouchDesigner](docs/reference-architecture.png)
 
 ## Configuration
 
