@@ -19,7 +19,7 @@ Phasepatch targets macOS, with Apple Silicon Rekordbox support. Build the app fr
 3. In **Patch**, enable and configure the output routes. Inspect their local initialization, successful transmission or writes, errors and, for Ableton Link, peer count.
 4. Use **Monitor** for live waveforms and musical structure, and **History** for observed master-track transitions and technical diagnostics.
 
-Phasepatch uses `~/Library/Application Support/rkbx_link` for operator data. The existing configuration, relative output paths, setlists and viewer preferences are retained across installations. A standalone executable uses its current working directory. The supplied application has an ad-hoc code signature and is not notarized.
+Phasepatch uses `~/Library/Application Support/rkbx_link` for operator data. The existing configuration, relative output paths, setlists and viewer preferences are retained across installations. A standalone executable uses its current working directory. The official release archive uses Developer ID signing and Apple notarization. Local builds are signed ad-hoc by default.
 
 The Apple Silicon app bundle contains the executable, built-in offset profiles, default configuration, re-signing utility, documentation and license. Running the bundle requires compatible macOS system libraries and Rekordbox with memory-access permissions. Rust and the build toolchain are needed only when building from source.
 
