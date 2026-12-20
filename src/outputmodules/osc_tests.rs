@@ -2,7 +2,7 @@ use super::*;
 use crate::log::Logger;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn fixture(interval: Option<Duration>) -> (Osc, UdpSocket, Instant) {
@@ -13,10 +13,15 @@ fn fixture(interval: Option<Duration>) -> (Osc, UdpSocket, Instant) {
     let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     sender.connect(receiver.local_addr().unwrap()).unwrap();
     let now = Instant::now();
+    let source_addr = sender.local_addr().unwrap().to_string();
+    let dest_addr = receiver.local_addr().unwrap().to_string();
     let osc = Osc {
+        health: Default::default(),
         socket: sender,
+        source_addr,
+        dest_addr,
         info_sent: false,
-        logger: ScopedLogger::new(&Rc::new(Logger::new(false)), "osc metadata test"),
+        logger: ScopedLogger::new(&Arc::new(Logger::new(false)), "osc metadata test"),
         message_toggles: MessageToggles {
             beat_subdivs: vec![],
             beat_master_subdivs: vec![],
@@ -210,4 +215,66 @@ fn metadata_interval_accepts_zero_and_fractions_but_rejects_invalid_durations() 
             "accepted invalid interval {value}"
         );
     }
+}
+
+fn receive_message(receiver: &UdpSocket, addr: &str, argument: rosc::OscType) {
+    let mut bytes = [0; 2048];
+    let size = receiver.recv(&mut bytes).unwrap();
+    let (_, packet) = rosc::decoder::decode_udp(&bytes[..size]).unwrap();
+    assert_eq!(
+        packet,
+        OscPacket::Message(OscMessage {
+            addr: addr.into(),
+            args: vec![argument],
+        })
+    );
+}
+
+#[test]
+fn transport_addresses_types_subdivisions_and_autorelease() {
+    use rosc::OscType::{Float, Int, String};
+    let (mut osc, receiver, _) = fixture(None);
+    osc.message_toggles.time_master = true;
+    osc.message_toggles.time = true;
+    osc.message_toggles.phrase_master = true;
+    osc.message_toggles.phrase = true;
+    osc.message_toggles.beat_master_subdivs = vec![1.];
+    osc.message_toggles.beat_master_triggers = vec![1.];
+    osc.message_toggles.beat_subdivs = vec![4.];
+    osc.message_toggles.beat_trigger_autorelease = true;
+    osc.send_period_counter = 0;
+    osc.bpm_changed_master(126.5);
+    receive_message(&receiver, "/master/bpm/current", Float(126.5));
+    osc.original_bpm_changed(120., 0);
+    receive_message(&receiver, "/0/bpm/original", Float(120.));
+    osc.time_update_master(18.45);
+    receive_message(&receiver, "/master/time", Float(18.45));
+    osc.time_update(3., 2);
+    receive_message(&receiver, "/2/time", Float(3.));
+    osc.beat_update(1., 2);
+    receive_message(&receiver, "/2/beat/subdiv/4", Float(0.25));
+    osc.beat_update_master(0.75);
+    receive_message(&receiver, "/master/beat/subdiv/1", Float(0.75));
+    osc.beat_update_master(1.0);
+    receive_message(&receiver, "/master/beat/subdiv/1", Float(0.));
+    receive_message(&receiver, "/master/beat/trigger/1", Float(1.));
+    osc.beat_update_master(1.9);
+    receive_message(&receiver, "/master/beat/subdiv/1", Float(1.9_f32 % 1.));
+    receive_message(&receiver, "/master/beat/trigger/1", Float(0.));
+    osc.phrase_changed_master("Intro");
+    receive_message(&receiver, "/master/phrase/current", String("Intro".into()));
+    osc.message_toggles.phrase_output_format = OutputFormat::Int;
+    osc.next_phrase_changed("Chorus", 0);
+    receive_message(&receiver, "/0/phrase/next", Int(3));
+    osc.message_toggles.phrase_output_format = OutputFormat::Float;
+    osc.phrase_changed("Outro", 1);
+    receive_message(&receiver, "/1/phrase/current", Float(5.));
+    osc.next_phrase_in_master(8);
+    receive_message(&receiver, "/master/phrase/countin", Float(8.));
+    osc.send_period_counter = 1;
+    osc.time_update_master(20.);
+    osc.beat_update_master(2.);
+    assert_quiet(&receiver);
+    assert_eq!(osc.health().successful, 14);
+    assert_eq!(osc.health().failures, 0);
 }

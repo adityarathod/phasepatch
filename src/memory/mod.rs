@@ -1,53 +1,45 @@
-use std::marker::PhantomData;
 use core::fmt;
+use std::marker::PhantomData;
 
 use crate::log::ScopedLogger;
 
-#[cfg(target_os = "windows")]
-pub mod windows_memory;
-#[cfg(target_os = "windows")]
-pub type ActiveBackend = windows_memory::WindowsMem;
-
-#[cfg(target_os = "macos")]
 pub mod macos_memory;
-#[cfg(target_os = "macos")]
-pub type ActiveBackend = macos_memory::MacMemory;
 
-pub trait MemBackend{
-    // fn new() -> Result<Box<dyn MemBackend>, String>;
-    fn get_base_offset(&self) -> usize;
-    fn read<T>(&self, address: usize) -> Result<T, MemoryReadError>;
-}
+use macos_memory::MacMemory;
 
-pub struct MemReader{
-    backend: ActiveBackend,
+pub struct MemReader {
+    backend: MacMemory,
     base: usize,
 }
 
-impl MemReader{
-    pub fn new() -> Result<Self, MemoryReadError>{
-        let backend = ActiveBackend::new()?;
-        Ok(MemReader { base: backend.get_base_offset(), backend })
+impl MemReader {
+    pub fn new() -> Result<Self, MemoryReadError> {
+        let backend = MacMemory::new()?;
+        Ok(MemReader {
+            base: backend.base_address,
+            backend,
+        })
     }
 
-    pub fn new_value<T>(&self, offsets: &Pointer) -> Result<Value<T>, MemoryReadError>{
-        Value::new(self, offsets)
-    } 
+    pub fn source_build(&self) -> Option<&str> {
+        self.backend.source_build.as_deref()
+    }
 
-    pub fn new_pointerchain_value<T>(&self, offsets: Pointer) -> PointerChainValue<T>{
+    pub fn new_value<T>(&self, offsets: &Pointer) -> Result<Value<T>, MemoryReadError> {
+        Value::new(self, offsets)
+    }
+
+    pub fn new_pointerchain_value<T>(&self, offsets: Pointer) -> PointerChainValue<T> {
         PointerChainValue::new(self, offsets)
     }
-    pub fn new_pointerchain_values<T>(
-        &self,
-        pointers: &[Pointer],
-    ) -> Vec<PointerChainValue<T>> {
+    pub fn new_pointerchain_values<T>(&self, pointers: &[Pointer]) -> Vec<PointerChainValue<T>> {
         pointers
             .iter()
             .map(|x| self.new_pointerchain_value(x.clone()))
             .collect()
     }
 
-    pub fn read<T>(&self, address: usize) -> Result<T, MemoryReadError>{
+    pub fn read<T>(&self, address: usize) -> Result<T, MemoryReadError> {
         self.backend.read::<T>(address)
     }
 
@@ -56,9 +48,7 @@ impl MemReader{
     pub fn resolve_address(&self, pointer: &Pointer) -> Result<usize, MemoryReadError> {
         pointer.resolve_with(self.base, |address| self.read::<usize>(address))
     }
-
 }
-
 
 pub struct Value<T> {
     address: usize,
@@ -80,9 +70,6 @@ impl<T> Value<T> {
     }
 }
 
-
-
-
 pub struct PointerChainValue<T> {
     pointer: Pointer,
     _marker: PhantomData<T>,
@@ -96,22 +83,17 @@ impl<T> PointerChainValue<T> {
         }
     }
 
-
-
     pub fn read(&self, mem: &MemReader) -> Result<T, MemoryReadError> {
         Value::<T>::new(mem, &self.pointer)?.read(mem)
     }
 }
 
 #[derive(Debug, PartialEq, Clone)]
-#[allow(dead_code)]
-pub enum MemoryReadErrorType{
+pub enum MemoryReadErrorType {
     ProcessNotFound,
     NullPointer,
     SnapshotFailed,
     ReadMemoryFailed,
-    WriteMemoryFailed,
-    ModuleNotFound,
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -123,7 +105,9 @@ pub struct MemoryReadError {
 }
 
 /// A null link is an absent object (e.g. an unloaded deck), not a failed OS read.
-pub fn optional_pointer_read<T>(result: Result<T, MemoryReadError>) -> Result<Option<T>, MemoryReadError> {
+pub fn optional_pointer_read<T>(
+    result: Result<T, MemoryReadError>,
+) -> Result<Option<T>, MemoryReadError> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.error_type == MemoryReadErrorType::NullPointer => Ok(None),
@@ -214,10 +198,14 @@ mod tests {
     #[test]
     fn absent_objects_and_failed_memory_reads_are_distinct() {
         let pointer = Pointer::new(vec![0x10], 0);
-        let result = pointer.resolve_with(0x1000, |address| Err(MemoryReadError {
-            pointer: None, address, detail: Some("access denied".into()),
-            error_type: MemoryReadErrorType::ReadMemoryFailed,
-        }));
+        let result = pointer.resolve_with(0x1000, |address| {
+            Err(MemoryReadError {
+                pointer: None,
+                address,
+                detail: Some("access denied".into()),
+                error_type: MemoryReadErrorType::ReadMemoryFailed,
+            })
+        });
         let error = optional_pointer_read(result).unwrap_err();
         assert_eq!(error.error_type, MemoryReadErrorType::ReadMemoryFailed);
         assert_eq!(error.pointer, Some(pointer));
@@ -242,5 +230,3 @@ mod tests {
         }
     }
 }
-
-

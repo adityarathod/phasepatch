@@ -9,10 +9,28 @@ impl PhraseParser {
     pub fn new() -> Self {
         Self {
             phrase_names: vec![
-                ["Intro", "Verse 1", "Verse 1", "Verse 1", "Verse 2", "Verse 2", "Verse 2", "Bridge", "Chorus", "Outro"].iter().map(|s| s.to_string()).collect(),
-                ["Intro", "Verse 1", "Verse 2", "Verse 3", "Verse 4", "Verse 5", "Verse 6", "Bridge", "Chorus", "Outro"].iter().map(|s| s.to_string()).collect(),
+                [
+                    "Intro", "Verse 1", "Verse 1", "Verse 1", "Verse 2", "Verse 2", "Verse 2",
+                    "Bridge", "Chorus", "Outro",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+                [
+                    "Intro", "Verse 1", "Verse 2", "Verse 3", "Verse 4", "Verse 5", "Verse 6",
+                    "Bridge", "Chorus", "Outro",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
                 // ["Intro", "Up", "Down", "-", "Chorus", "Outro", "-", "-", "-"].iter().map(|s| s.to_string()).collect(),
-                ["Intro 1", "Intro 2", "Up 1", "Up 2", "Up 3", "Down", "Chorus 1", "Chorus 2", "Outro 1", "Outro 2"].iter().map(|s| s.to_string()).collect(),
+                [
+                    "Intro 1", "Intro 2", "Up 1", "Up 2", "Up 3", "Down", "Chorus 1", "Chorus 2",
+                    "Outro 1", "Outro 2",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             ],
             hi_phrase_names: [
                 vec!["Intro 2", "Intro 1"],
@@ -20,7 +38,10 @@ impl PhraseParser {
                 vec!["Down"],
                 vec!["Chorus 2", "Chorus 1"],
                 vec!["Outro 2", "Outro 1"],
-            ].iter().map(|x| x.iter().map(|s| s.to_string()).collect()).collect(),
+            ]
+            .iter()
+            .map(|x| x.iter().map(|s| s.to_string()).collect())
+            .collect(),
         }
     }
 
@@ -32,11 +53,20 @@ impl PhraseParser {
                 3 => 2,
                 5 => 3,
                 6 => 4,
-                _ => 99
+                _ => return format!("Unknown ({})", phrase.kind),
             };
-            return self.hi_phrase_names[phrase_kind][(phrase.k1 + 2 * phrase.k2 + phrase.k3) as usize].clone();
+            let variant =
+                usize::from(phrase.k1) + 2 * usize::from(phrase.k2) + usize::from(phrase.k3);
+            return self.hi_phrase_names[phrase_kind]
+                .get(variant)
+                .cloned()
+                .unwrap_or_else(|| format!("Unknown ({}:{variant})", phrase.kind));
         }
-        self.phrase_names[self.mood_to_int(mood)][phrase.kind as usize - 1].clone()
+        usize::from(phrase.kind)
+            .checked_sub(1)
+            .and_then(|index| self.phrase_names[self.mood_to_int(mood)].get(index))
+            .cloned()
+            .unwrap_or_else(|| format!("Unknown ({})", phrase.kind))
     }
 
     fn mood_to_int(&self, mood: &rekordcrate::anlz::Mood) -> usize {
@@ -47,10 +77,11 @@ impl PhraseParser {
         }
     }
 
-    pub fn phrase_name_to_index (phrase_name: &str) -> i32{
+    pub fn phrase_name_to_index(phrase_name: &str) -> i32 {
         match phrase_name {
             "Intro" | "Intro 1" | "Intro 2" => 1,
-            "Verse 1" | "Verse 2" | "Verse 3" | "Verse 4" | "Verse 5" | "Verse 6" | "Up 1" | "Up 2" | "Up 3" => 2,
+            "Verse 1" | "Verse 2" | "Verse 3" | "Verse 4" | "Verse 5" | "Verse 6" | "Up 1"
+            | "Up 2" | "Up 3" => 2,
             "Chorus" | "Chorus 1" | "Chorus 2" => 3,
             "Bridge" | "Down" => 4,
             "Outro" | "Outro 1" | "Outro 2" => 5,

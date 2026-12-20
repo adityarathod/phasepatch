@@ -1,20 +1,21 @@
-# macOS Setup for rkbx_link
+# macOS setup for Phasepatch
 
 ## Configuration
+
+`Phasepatch.app` uses the legacy `~/Library/Application Support/rkbx_link` data directory. The standalone executable `rkbx_link --headless` or `--cli` reads `config` from its current working directory when launched outside the app bundle. Installing a new bundle seeds a missing configuration from the app's default. Existing operator configuration, monitor preferences, setlists and output files are preserved.
+
+The macOS offset profiles for Rekordbox 7.2.20, 7.2.18, 7.2.17 and 7.2.8 are compiled into the executable from `data/offsets-macos`. Select a profile in Setup or set `keeper.rekordbox_version` in the configuration. Adding or modifying a profile requires rebuilding Phasepatch.
 
 the config now selects rekordbox `7.2.20` with two decks. the new arm64 offsets
 were discovered on build `7.2.20.0354`; other builds with the same short version
 have not been verified.
 
-the modified app is installed separately as
-`/Applications/rekordbox 7/rekordbox - memory access.app`. run that copy, and keep
-other rekordbox instances closed: the memory backend selects a process by name.
+if you already have a separately modified copy such as `rekordbox - memory access.app`, run it and keep other Rekordbox instances closed. Phasepatch selects a process by name and displays its attached build when available.
 
 empty decks are allowed: null deck pointers are treated as unloaded, and the
 other decks keep updating. ejecting a track clears its metadata and cached
 analysis; loading another resolves fresh timing pointers automatically. real
-memory-access failures still trigger the reconnect path. analysis files that
-are not ready yet are retried once per second.
+memory-access failures still trigger the reconnect path. analysis files that are still streaming are retried asynchronously. Valid beatgrid and phrase data can remain available while waveforms load.
 
 ### 7.2.20 offset validation
 
@@ -31,8 +32,7 @@ own comparison of the master pointer with each player's state plus `0xC0`.
 older byte-index master lines remain supported. these new offsets require the
 updated code in this checkout; older binaries cannot parse `match` lines.
 
-`cargo test --locked` passed all five tests, and `cargo build --locked` passed.
-a ten-second run of the rebuilt binary, with only the live display enabled,
+During the initial offset work, a ten-second run of the rebuilt binary, with only the live display enabled,
 successfully read both tracks, bpms, positions, and parsed beat-grid data from
 the modified process. network and file output modules were disabled for this
 check. this was a live-session validation, not yet a restart or four-deck
@@ -47,7 +47,7 @@ quit rekordbox, then run:
 bash resign_rekordbox.sh
 ```
 
-the script targets `/Applications/rekordbox 7/rekordbox.app`. it validates the
+the script targets `/Applications/rekordbox 7/rekordbox.app` by default. use the separately modified copy if you already created and validated one. it validates the
 existing entitlements before requesting administrator access. empty or invalid
 entitlements cause it to stop without changing the app; repair/reinstall
 rekordbox before retrying in that case.
@@ -63,33 +63,9 @@ the script reports gatekeeper's assessment separately from signature validation.
 it does not change sip settings or guarantee that injection or memory access
 will succeed. app updates or reinstalls may replace the modified signature.
 
-## Scanning Offsets
+## Adding an offset profile
 
-- Finding BPM is pretty easy, and then the other BPMs are all close by
-  - They share a similar offset structure as the original Windows offsets from 7.2.2
-- Finding position
-  - Use the memory_browser bin to find the sample position based on the BPM address
-    - Move the scrubber around +, -, and 0 a few times and it will be obvious
-    - Sample rate is 44100 so moving half a second will be about 22k samples
-- Finding song title is easy, search string "Title: x" and there's only one result, heap allocated
-  - Load songs onto each deck
-  - Find the addresses for all 4 songs
-  - Generate a pointermap (original)
-  - Change all 4 songs in Rekordbox
-  - Search for the new addresses
-  - Generate a second pointermap (updated)
-  - For each new address (eg track 1)
-    - Run a pointer scan on it, use saved pointermap (updated), compare to (original) with original address
-    - I ran it with static-only OFF but that may not be necessary
-  - Find the ones that are most similar after all 4 scans
-- Finding ANLZ path
-  - Find the ANLZ path by analyzing a song and then using the anlz_paths tool to find the most recently updated file
-  - String search for the .DAT file, grab the address thats on the heap, there should only be 1
-  - Generate pointermap 1
-  - Unload and reload the same song from the same deck
-  - Generate pointermap 2
-  - Pointer scan, static, 3 deep
-  - Compare pointermap 2 against pointermap 1
+Edit `data/offsets-macos` with the version-specific master, current BPM, sample position, track metadata and analysis path pointer chains. Validate against the exact Rekordbox build and architecture, including deliberate tempo/position changes, master handover and track replacement on each supported deck. Run `cargo test --locked offsets::` to verify profile parsing and rebuild the app with `./build_app.sh`.
 
 ## Supporting Programs
 
@@ -97,3 +73,7 @@ will succeed. app updates or reinstalls may replace the modified signature.
 
 stages and verifies an ad-hoc signed copy with the `get-task-allow` entitlement,
 then installs it while retaining the original app as a backup.
+
+## Distribution
+
+`./build_app.sh` builds the locked release, assembles and validates a staged `Phasepatch.app`, and signs it ad-hoc by default. `SIGN_IDENTITY` selects an explicit signing identity. The executable contains its built-in macOS offset profiles, and the bundle contains the default configuration, signing script, documentation and GPL license. The optional release check queries the Phasepatch repository.

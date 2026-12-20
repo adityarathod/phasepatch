@@ -3,9 +3,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use sacn::packet::ACN_SDT_MULTICAST_PORT;
 use sacn::source::SacnSource;
 
+use super::{ModuleCreateOutput, ModuleHealth, OutputModule};
 use crate::{config::Config, log::ScopedLogger};
-use super::ModuleCreateOutput;
-use super::OutputModule;
 
 /// sACN (E1.31) output module
 ///
@@ -34,48 +33,42 @@ pub struct Sacn {
     logger: ScopedLogger,
     last_beat_floor: i32,
     beat_counter: u8,
+    health: ModuleHealth,
+    summary: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode { Multicast, Unicast }
+enum Mode {
+    Multicast,
+    Unicast,
+}
 
-impl Sacn
-{
+impl Sacn {
     pub fn create(conf: Config, logger: ScopedLogger) -> ModuleCreateOutput {
         // Local bind address
         let source_name = conf.get_or_default("source_name", String::from("rkbx_link"));
         let bind_str: Option<String> = conf.get("source");
         let local_addr = match bind_str {
-            Some(s) => {
-                if s.contains(':') {
-                    match s.parse::<SocketAddr>() {
-                        Ok(addr) => addr,
-                        Err(e) => {
-                            logger.err(&format!("Invalid sACN bind addr '{}': {}", s, e));
-                            return Err(());
-                        }
-                    }
-                } else {
-                    match s.parse::<IpAddr>() {
-                        Ok(ip) => SocketAddr::new(ip, 0),
-                        Err(e) => {
-                            logger.err(&format!("Invalid sACN bind IP '{}': {}", s, e));
-                            return Err(());
-                        }
-                    }
+            Some(s) => match parse_addr(&s, 0) {
+                Some(addr) => addr,
+                None => {
+                    let msg = format!("Invalid sACN bind address '{s}'");
+                    logger.err(&msg);
+                    return Err(msg);
                 }
-            }
+            },
             None => {
                 logger.warn("source not specified, defaulting to 0.0.0.0:0");
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
-            },
+            }
         };
 
         let mut src = match SacnSource::with_ip(&source_name, local_addr) {
             Ok(src) => src,
             Err(e) => {
-                logger.err(&format!("Failed to create SacnSource: {}", e));
-                return Err(());
+                let msg = format!("Failed to create SacnSource: {}", e);
+                logger.err(&msg);
+                return Err(msg);
             }
         };
 
@@ -97,8 +90,9 @@ impl Sacn
             universe = 1;
         }
         if let Err(e) = src.register_universe(universe) {
-            logger.err(&format!("register_universe failed: {}", e));
-            return Err(());
+            let msg = format!("register_universe failed: {}", e);
+            logger.err(&msg);
+            return Err(msg);
         }
 
         // Start slot (1-511 so we have 2 slots available)
@@ -129,12 +123,17 @@ impl Sacn
             let list = conf.get_or_default("targets", String::new());
             for ip in list.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 // Default to the standard ACN port if no port was given
-                let sa = if ip.contains(':') { ip.to_string() } else { format!("{}:{}", ip, ACN_SDT_MULTICAST_PORT) };
-                if let Ok(sa) = sa.parse::<SocketAddr>() { 
-                    targets.push(sa); 
+                if let Some(sa) = parse_addr(ip, ACN_SDT_MULTICAST_PORT).filter(|sa| sa.port() != 0)
+                {
+                    targets.push(sa);
                 } else {
-                    logger.err(&format!("Invalid sACN target address '{}'", ip));
+                    let msg = format!("Invalid sACN target address '{ip}'");
+                    logger.err(&msg);
+                    return Err(msg);
                 }
+            }
+            if targets.is_empty() {
+                return Err("sACN unicast requires at least one target".into());
             }
         }
         logger.info(&format!(
@@ -150,6 +149,16 @@ impl Sacn
         // DMX buffer (start code + 512 slots)
         let mut dmx = [0u8; 513];
         dmx[0] = 0x00; // start code
+        let endpoint = if matches!(mode, Mode::Multicast) {
+            "multicast".to_string()
+        } else {
+            targets
+                .iter()
+                .map(SocketAddr::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let summary = format!("Univ {universe} · Ch {start_slot} · {endpoint}");
 
         Ok(Box::new(Sacn {
             src,
@@ -163,6 +172,8 @@ impl Sacn
             logger,
             last_beat_floor: i32::MIN,
             beat_counter: 0,
+            health: ModuleHealth::default(),
+            summary,
         }))
     }
 
@@ -171,22 +182,45 @@ impl Sacn
         let last_slot = (self.start_slot + 1).min(512);
         let len = 1 + last_slot; // +1 for start code
         let data: &[u8] = &self.dmx[..len];
+        let failures_before = self.health.failures;
 
         match self.mode {
             Mode::Multicast => {
-                let _ = self
+                let result = self
                     .src
                     .send(&[self.universe], data, Some(self.priority), None, None);
+                match result {
+                    Ok(()) => self.health.record_success(),
+                    Err(e) => self.health.record_failure(
+                        format!("Failed to send sACN multicast: {e}"),
+                        &self.logger,
+                    ),
                 }
+            }
             Mode::Unicast => {
                 for &dst in &self.targets {
-                    let _ = self
-                        .src
-                        .send(&[self.universe], data, Some(self.priority), Some(dst), None);
+                    let result =
+                        self.src
+                            .send(&[self.universe], data, Some(self.priority), Some(dst), None);
+                    match result {
+                        Ok(()) => self.health.record_success(),
+                        Err(e) => self.health.record_failure(
+                            format!("Failed to send sACN to {dst}: {e}"),
+                            &self.logger,
+                        ),
                     }
+                }
             }
         }
+        // A successful send to one destination must not conceal a failure to
+        // another destination in the same unicast update.
+        if self.health.failures != failures_before {
+            self.health.last_error_at = Some(std::time::Instant::now());
+        }
 
+        if !self.logger.logger.debug_enabled() {
+            return;
+        }
         match self.mode {
             Mode::Multicast => {
                 self.logger.debug(&format!(
@@ -197,13 +231,14 @@ impl Sacn
             Mode::Unicast => {
                 self.logger.debug(&format!(
                     "sending unicast @{} -> {} targets, universe {} ({} bytes)",
-                    self.local_addr, self.targets.len(), self.universe, len
+                    self.local_addr,
+                    self.targets.len(),
+                    self.universe,
+                    len
                 ));
             }
         }
     }
-
-
 
     #[inline]
     fn write_u8_slot(&mut self, slot_1based: usize, value: u8) {
@@ -215,22 +250,25 @@ impl Sacn
 }
 
 impl OutputModule for Sacn {
-    fn bpm_changed_master(&mut self, bpm: f32){
+    fn bpm_changed_master(&mut self, bpm: f32) {
         let mut v = bpm.round() as i32;
         v = v.clamp(0, 250);
         self.write_u8_slot(self.start_slot, v as u8); //only send/flush on beat change and slow update to avoid congestion.
         self.logger.debug(&format!("sACN: BPM changed to {}", v));
     }
 
-    fn beat_update_master(&mut self, beat: f32){
+    fn beat_update_master(&mut self, beat: f32) {
         let floor_now = beat.floor() as i32;
-       
+
         if self.last_beat_floor != floor_now {
             self.last_beat_floor = floor_now;
             self.beat_counter = self.beat_counter.wrapping_add(1);
             self.write_u8_slot(self.start_slot + 1, self.beat_counter);
             self.send();
-            self.logger.debug(&format!("sACN: Beat updated to {}, counter={}", beat, self.beat_counter));
+            self.logger.debug(&format!(
+                "sACN: Beat updated to {}, counter={}",
+                beat, self.beat_counter
+            ));
         }
     }
 
@@ -238,5 +276,66 @@ impl OutputModule for Sacn {
         //this is done as a keepalive.
         //eventually add some info here like play/pause state, etc.
         self.send();
+    }
+
+    fn status_summary(&self) -> Option<String> {
+        Some(self.summary.clone())
+    }
+
+    fn health(&self) -> ModuleHealth {
+        self.health.clone()
+    }
+}
+
+fn parse_addr(value: &str, default_port: u16) -> Option<SocketAddr> {
+    value.parse::<SocketAddr>().ok().or_else(|| {
+        value
+            .parse::<IpAddr>()
+            .ok()
+            .map(|ip| SocketAddr::new(ip, default_port))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log::Logger;
+    use sacn::packet::{AcnRootLayerProtocol, E131RootLayerData};
+    use std::{collections::HashMap, net::UdpSocket, sync::Arc, time::Duration};
+
+    #[test]
+    fn unicast_preserves_source_universe_priority_and_dmx_slots() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let logger = ScopedLogger::new(&Arc::new(Logger::new(false)), "sacn test");
+        let conf = Config::from_map(
+            HashMap::from([
+                ("source".into(), "127.0.0.1:0".into()),
+                ("mode".into(), "unicast".into()),
+                ("targets".into(), receiver.local_addr().unwrap().to_string()),
+                ("source_name".into(), "custom name".into()),
+                ("universe".into(), "42".into()),
+                ("start_channel".into(), "3".into()),
+                ("priority".into(), "120".into()),
+            ]),
+            logger.clone(),
+        );
+        let mut output = Sacn::create(conf, logger).unwrap();
+        output.bpm_changed_master(127.5);
+        output.beat_update_master(0.5);
+        let mut bytes = [0_u8; 2048];
+        let len = receiver.recv(&mut bytes).unwrap();
+        let packet = AcnRootLayerProtocol::parse(&bytes[..len]).unwrap();
+        let E131RootLayerData::DataPacket(frame) = packet.pdu.data else {
+            panic!("expected DMX data packet");
+        };
+        assert_eq!(frame.source_name, "custom name");
+        assert_eq!(frame.universe, 42);
+        assert_eq!(frame.priority, 120);
+        assert_eq!(frame.data.property_values.as_ref(), &[0, 0, 0, 128, 1]);
+        assert_eq!(output.health().successful, 1);
+        assert_eq!(output.health().failures, 0);
     }
 }

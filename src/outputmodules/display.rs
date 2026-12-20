@@ -21,7 +21,7 @@ pub struct Display {
 
 impl Display {
     pub fn create(conf: Config, logger: ScopedLogger) -> ModuleCreateOutput {
-        let interval_secs: f32 = conf.get_or_default("interval", 1.);
+        let interval_secs: f32 = conf.get_or_default("interval", 1.0_f32).max(0.05);
 
         Ok(Box::new(Display {
             logger,
@@ -86,5 +86,9 @@ impl OutputModule for Display {
         if deck < self.decks.len() {
             self.decks[deck].track = track.clone();
         }
+    }
+
+    fn status_summary(&self) -> Option<String> {
+        Some(format!("Every {:.1}s", self.interval.as_secs_f32()))
     }
 }

@@ -1,204 +1,212 @@
-[More info/Buy](https://3gg.se/products/rkbx_link) | [Buy a License](https://store.3gg.se/)
+# Phasepatch
 
-# rkbx_link for Rekordbox 
-Export live and rock-solid timing, phrase and track info to sync live lights and music to your DJ sets in Rekordbox! With support for Ableton Link, OSC, sACN, setlist generation and more. rkbx_link provides highly accurate low-latency data by reading transport position and beatgrid directly from memory. It's Pro DJ Link, but for Rekordbox!
+Phasepatch is a native macOS performance monitor and signal-routing workstation for Rekordbox. It reads track metadata, position, tempo, beatgrid and song structure from the running Rekordbox process and displays analysis waveforms. It sends timing and track information to lighting and visuals software over OSC, Ableton Link, sACN and files.
 
-- **Windows:** With the download of this software you will receive an evaluation license with offsets for Rekordbox 7.2.2. To get support for the latest versions of Rekordbox, [buy a license](https://3gg.se/products/rkbx_link) and get automatic updates! 
-- **MacOS** is community-supported and somewhat experimental. This means the data files are freely available, but they might get fewer updates or break without support.
+## Installation
 
-If you're using this commercially and making loads of dosh, consider extra support on my [ko-fi](https://ko-fi.com/grufkork).
+Phasepatch targets macOS, with Apple Silicon Rekordbox support. Build the app from source using the instructions below, or extract a Phasepatch macOS archive from [releases](https://github.com/adityarathod/phasepatch/releases). Launch `Phasepatch.app` alongside a supported Rekordbox build with memory-access permissions. See [macOS setup](MACOS_SETUP.md) for the re-signing procedure and verified builds.
 
-<img src="./logo_tiny.png" width="150">
+1. Launch the corresponding Rekordbox build with tracks loaded. A separately modified Rekordbox app with memory-access permissions is supported.
+2. In **Setup**, select the matching bundled Rekordbox profile and configure the number of tracked decks (1–4). Apply the changes.
+3. In **Patch**, enable and configure the output routes. Inspect their local initialization, successful transmission or writes, errors and, for Ableton Link, peer count.
+4. Use **Monitor** for live waveforms and musical structure, and **History** for observed master-track transitions and technical diagnostics.
 
-<details>
-  <summary>Contents</summary>
+Phasepatch uses `~/Library/Application Support/rkbx_link` for operator data. The existing configuration, relative output paths, setlists and viewer preferences are retained across installations. A standalone executable uses its current working directory. The supplied application has an ad-hoc code signature and is not notarized.
 
-  - [rkbx_link for Rekordbox](#rkbx_link-for-rekordbox)
-    - [Usage & Setup](#usage--setup)
-    - [Supported Versions](#supported-versions-with-license)
-  - [Supported protocols](#supported-protocols)
-  - [Configuration](#configuration)
-    - [App Settings](#app-settings)
-    - [Beatkeeper](#beatkeeper-settings-for-tracking)
-    - [Ableton Link](#ableton-link)
-    - [OSC](#open-sound-control-osc)
-    - [Track to file](.#track-to-file)
-    - [Setlist to file](#setlist-to-file)
-    - [sACN](#sacn)
-  - [Troubleshooting](#troubleshooting)
+The Apple Silicon app bundle contains the executable, built-in offset profiles, default configuration, re-signing utility, documentation and license. Running the bundle requires compatible macOS system libraries and Rekordbox with memory-access permissions. Rust and the build toolchain are needed only when building from source.
 
-</details>
+### Rekordbox profiles
 
-## Usage & Setup
-Download the latest version from [the releases](https://github.com/grufkork/rkbx_link/releases/latest). Unzip and edit the `config` file using notepad or similar:
-- Set the Rekordbox version (`keeper.rekordbox_version`) you are using
-- Set the correct numbers of decks (`keeper.decks`) (2 or 4)
-- Enable the output modules you want to use, such as `link.enabled` or `osc.enabled`.
-Then run `rkbx_link.exe` to start the program. It will automatically connect to Rekordbox and restart if it fails. During startup all available Rekordbox versions are printed.
+| Profile | Status |
+| --- | --- |
+| `7.2.20` | Apple Silicon build `7.2.20.0354`, verified on decks 1–2. Decks 3–4 offsets are inferred and require live validation. |
+| `7.2.18`, `7.2.17`, `7.2.8` | Community profiles inherited from rkbx_link. These builds require separate validation. |
 
-Check the end of this document for troubleshooting tips.
+The checked-in `data/offsets-macos` profiles are embedded in the Phasepatch executable for both GUI and CLI operation. Existing external offset files remain on disk and are ignored. There is no license key, subscription, or external offset download. For an unsupported Rekordbox build, update the profiles in source, rebuild and verify the new offsets before relying on them.
 
-Some other settings you will probably want to tune:
-- `keeper.delay_compensation` to compensate for latency in your audio interface, lights or network. You can use both positive and negative values.
+## Monitor controls
 
-## Supported versions (with license)
-| Rekordbox Version  |
-| ----- |
-| `7.2.20`, `7.2.19`, `7.2.18`, `7.2.17`, `7.2.16`, `7.2.14`, `7.2.13`, `7.2.10`, `7.2.8`, `7.2.6`, `7.2.4`, `7.2.3`, `7.2.2`, `7.1.4` |
-| [`6.8.5` will be added soon] |
+| Control | Behavior |
+| --- | --- |
+| Extended / Stack / Clock | Three layouts with shared detail and overview waveforms. |
+| Deck count / selection | Choose 1–4 visible lanes or cycle visible deck combinations, independently of the number of tracked decks. |
+| Deck label | Focus a deck, then click again to restore lanes. |
+| Zoom / `+` or `−` | 8, 16, 32 and 64 seconds of detail, linked across lanes. |
+| RGB / 3-band / Mono | Cycle colors while retaining the shared three-band amplitude envelope when available. Three-band colors are low blue, mid amber, high white, and dark amber for low/mid overlap. |
+| Click waveform or overview | Inspect another position locally. Horizontal scroll pans and vertical scroll zooms. |
+| Follow / `F` | Return to current source position. |
+| `⌘1` / `⌘2` / `⌘3` / `⌘4` | Monitor / Patch / Setup / History. |
+| `⌘S` / `⌘R` | Apply staged settings / reconnect. |
 
-## MacOS community supported versions (Apple Silicon only)
-| Rekordbox Version |
-| ----- |
-| `7.2.20` (build `7.2.20.0354`, decks 1–2 validated), `7.2.18`, `7.2.17`, `7.2.8` |
+Monitor uses source position and actual analysis beat timestamps. Remaining time is approximate when derived from the analysis duration. Missing, late and stale analysis is identified explicitly. Local waveform inspection has no effect on playback or output timing. The signed output offset is shown separately from source timing.
 
-# Supported protocols
-These are the available output modules together with what data can be sent with each. Transport export refers to sending the current beat timing, Track info is Title/Album/Artist and Phrase is the phrase analysis you can see under the waveform.
-- Ableton Link (master deck transport)
-- OSC (transport of any decks, phrases, track info)
-- sACN (master deck transport)
-- Setlist to file (logs master deck title/artist to a file and time when played)
-- Track to file (stores the current track info in a file for reading in other programs)
+`keeper.keep_warm` enables continuous tracking of nonmaster decks. History records observed master tracks and can be copied as CSV. The existing setlist exporter remains independent of session history. Monitor preferences are written to `monitor.preferences` in the application data directory.
 
-For more details on how to configure them, check the next section.
+## Build and legacy CLI
 
-# Configuration
-Here's in detail how to configure the app, beat tracking and output modules. The configuration is stored next to the executable in a text file named `config`.
+Build from the repository on an Apple Silicon Mac with Rust and Xcode command-line tools installed.
 
-## App settings
-- `app.license <string>`
-Enter your license key here to get support for the latest Rekordbox versions. Otherwise leave it empty.
+```sh
+cargo test --locked
+python3 -m unittest discover -s tests -p 'test_resign_rekordbox.py' -v
+cargo build --release --locked
+./build_app.sh --skip-build
+```
 
-- `app.auto_update <true/false>`
-Enables checking for updates on startup if you have a valid [license](https://3gg.se/products/rkbx_link). 
+The bundle uses the legacy executable name `rkbx_link`. `SIGN_IDENTITY` selects an explicit signing identity for `build_app.sh`. See [macOS setup](MACOS_SETUP.md) for memory access and distribution details.
 
-## Beatkeeper (settings for tracking)
-- `keeper.rekordbox_version <string>`
-Enter the version of Rekordbox to target (eg. 6.8.5 or 7.2.2). You can see available versions on this page or when starting the program. 
+To produce a signed, portable release archive with compiler paths remapped, run `./build_app.sh --zip`. The resulting `Phasepatch-1.2.0-macos-arm64.zip` contains the verified app bundle.
 
-- `keeper.update_rate <int>`
-Number of updates per second to send. Default is 120Hz, which results in between 60Hz and 120Hz updates per second due to Windows' sleep granularity. You can set this lower if you want to save CPU usage, but it might result in less accurate timing.
+The standalone binary preserves the original CLI flags and configuration format. Use the included `config` or copy `assets/default-config` to a new standalone working directory before launching the binary.
 
-- `keeper.slow_update_every_nth <int>`
-How often to read non-time-critical data from Rekordbox. Saves a bit of CPU usage if increased, but will not really affect worst-case performance. Default is `10`, meaning every 10th update will read "heavier" values like the current track name and artist.
+```sh
+./target/release/rkbx_link --headless
+# --cli is an equivalent alias
+```
 
-- `keeper.delay_compensation <float>`
-Time in milliseconds to shift the output. Used to compensate for latency in audio, network, lights etc. Can be both negative and positive to either delay the signal or compensate for latency down the chain. If your Rekordbox audio output is before your eg. lights, increase this. If Rekordbox audio lags behind, set this to negative values.
+For a local native fixture view without attaching to Rekordbox or sending outputs, run:
 
-- `keeper.keep_warm <true/false>`
-Enabling this means all decks are tracked even when not active. Enabling this increases CPU usage a bit, but means that when you switch decks the new one will already be tracked and ready to go. Default is `true`. If you are outputting data from non-master decks, ensure this is on.
+```sh
+./target/release/rkbx_link --fixture /path/to/ANLZ0000.DAT /path/to/another/ANLZ0000.DAT
+```
 
-- `keeper.decks <int>`
-Number of decks to track, 1 to 4. This decides how many decks are read from Rekordbox's memory. If you choose more decks than are active in Rekordbox, the program will fail due to trying read decks where the are not any.
+Sibling `.EXT` and `.2EX` files are discovered automatically.
 
-## Ableton Link
-- `link.enabled <true/false>`
-Whether to enable Ableton Link output.
+## Output routes
 
-- `link.cumulative_error_tolerance <float>`
-Cumulative error in beats allowed before a resync is triggered. Default is 0.05. Lower or set to zero if you really want it to track when you scratch, otherwise leave as is to save a bit of CPU and network (and to be nicer to other peers).
+| Protocol | Output |
+| --- | --- |
+| Ableton Link | Master tempo and beat phase. |
+| OSC | Tempo, beat subdivisions and triggers, time, phrases and metadata for the master and individual decks. |
+| sACN | Master tempo and wrapping beat counter in two DMX channels. |
+| Track file | Current observed master track title, artist and album. |
+| Setlist file | Timestamped master-track entries with append/resume semantics. |
 
-## Open Sound Control (OSC)
-Outputs transport and more data over OSC. Check further down in this document for all addresses.
-- `osc.enabled <true/false>`
-Whether to enable OSC output.
+The local status in Patch reports the instance's initialization, local sends/writes or Link session commits, and errors. Successful UDP transmission means the local socket accepted a packet. Remote receipt is unverified. Link peer count indicates visible peers and does not establish their synchronization accuracy.
 
-- `osc.source <IP address>`
-Local address to bind to. Default is 127.0.0.1:4450
+When the source stops, disconnects or reconnects, the local transport display is invalidated. Source-driven OSC and sACN updates stop until tracking resumes, so receivers may retain their last values. Files retain their previous on-disk contents. An enabled Link session continues free-running at its last tempo without new advancing Rekordbox beats. Disable a route in Patch to close its local instance.
 
-- `osc.destination <IP address>`
-Address to send OSC messages to. Default is 127.0.0.1:4460
+## Configuration
 
-- `osc.send_every_nth <int>`
-Will throttle messages to only send every update_rate/send_every_nth. While tracking might run at 120Hz, OSC probably only needs to be sent at 60Hz (2) or 30Hz (4), so default of 2 is good.
+The configuration file is `config` in the application data directory for the bundle, or the current working directory for the standalone binary. The file uses one key and value per line. Lines beginning with `#` are comments. Patch and Setup edit staged settings. Apply validates and commits changes, with recovery if an output fails to initialize or a save fails. Live route toggles save only that enable setting. Existing comments and unknown configuration keys are retained.
 
-- `osc.metadata_interval <seconds>`
-Resends the latest known title, artist, and album for each deck and the master at this interval, including while paused. Set `0` to send only on changes (the default when omitted); the included config uses `1.0`. Changes still send immediately. Empty metadata after an unload is also repeated so receivers can clear stale tracks. This interval is independent of `osc.send_every_nth` and is checked on each keeper update.
+### Application and tracking
 
-- `osc.phrase_output_format <int/string/float>`
-What format to send the phrase as. If int/float, it will map the phrase to an OSC int/float according to the table below. If set to string, it will send the full name of the phrase. See [DeepSymmetry Docs](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html#song-structure-tag) for more details.
+| Key | Value |
+| --- | --- |
+| `app.auto_update` | Check for Phasepatch app releases at startup. `true` or `false`. |
+| `app.debug` | Enable verbose diagnostics. `true` or `false`. |
+| `keeper.rekordbox_version` | Bundled profile name matching the source, e.g. `7.2.20`. |
+| `keeper.update_rate` | Tracking target in Hz, 1–1000. The bundled configuration uses 120 Hz. |
+| `keeper.slow_update_every_nth` | Refresh slower metadata every Nth tick, 1–10000. The bundled configuration uses 10. |
+| `keeper.delay_compensation` | Signed offset in milliseconds. Positive values advance exported beat/phrase timing, negative values delay it. OSC `/time` remains raw source time. |
+| `keeper.keep_warm` | Continuously track nonmaster decks. Enable for smooth handovers or per-deck outputs. |
+| `keeper.decks` | Number of tracked decks, 1–4, within available offset profiles. Empty decks are permitted. |
+| `display.enabled` | Headless-only periodic deck information in the terminal. |
+| `display.interval` | Headless display update interval, in seconds. |
 
-| Number | Lo/Mid | Hi |
-|--------|--------|--------|
+The legacy `app.licensekey` and `app.yes_to_all` keys have no effect in Phasepatch. Application updates check the Phasepatch release stream. Existing configuration remains usable.
+
+### Ableton Link
+
+| Key | Value |
+| --- | --- |
+| `link.enabled` | Enable Ableton Link. |
+| `link.cumulative_error_tolerance` | Cumulative phase error in beats before a correction. Default `0.05`. |
+
+### Open Sound Control (OSC)
+
+| Key | Value |
+| --- | --- |
+| `osc.enabled` | Enable OSC. |
+| `osc.source` | Local address and port to bind, e.g. `127.0.0.1:4450`. |
+| `osc.destination` | Receiver address and port, e.g. `127.0.0.1:4460`. |
+| `osc.send_every_nth` | Send time, subdivisions and triggers every Nth update. Use `2` at 120 Hz for approximately 60 Hz output. |
+| `osc.metadata_interval` | Resend cached track metadata at this interval in seconds, including paused tracks. Use `0` for change-only sends. The bundled configuration uses `1.0`. |
+| `osc.phrase_output_format` | `string`, `int` or `float`. |
+| `osc.trigger_autorelease` | When enabled, beat triggers also send a `0.0` release value near the end of the subdivision. |
+
+Time, phase and trigger message streams can be selected by scope. Use `master` for the current master deck and `n` for individual decks. BPM and track changes are sent independently of these toggles. Empty metadata on unload is also sent and repeated so receivers can clear previous values.
+
+| Config key | Value |
+| --- | --- |
+| `osc.msg.<scope>/beat/subdiv` | Comma-separated positive periods in beats, e.g. `4,1,0.25`. Empty to disable. |
+| `osc.msg.<scope>/beat/trigger` | Comma-separated positive trigger periods in beats. Empty to disable. |
+| `osc.msg.<scope>/time` | Enable raw position in seconds. |
+| `osc.msg.<scope>/phrase` | Enable current/next phrase and countdown. |
+
+#### OSC message addresses
+
+The deck identifier is `master` for the current Rekordbox master or a zero-based number (`0`, `1`, `2`, `3`) for a specific deck. Monitor labels them D1–D4.
+
+| Address | OSC type and meaning |
+| --- | --- |
+| `/<deck>/bpm/current` | float, current BPM |
+| `/<deck>/bpm/original` | float, beatgrid tempo |
+| `/<deck>/beat/subdiv/<period>` | float, normalized 0–1 position within the subdivision. `0.25` is a sixteenth note and `4` is one bar in 4/4. |
+| `/<deck>/beat/trigger/<period>` | float, `1.0` at a subdivision crossing and optional `0.0` release |
+| `/<deck>/time` | float, raw source position in seconds |
+| `/<deck>/track/title` | string, title |
+| `/<deck>/track/artist` | string, artist |
+| `/<deck>/track/album` | string, album |
+| `/<deck>/phrase/current` | string/int/float according to phrase format |
+| `/<deck>/phrase/next` | string/int/float according to phrase format |
+| `/<deck>/phrase/countin` | float, beats until the next phrase |
+
+String phrases use the original Rekordbox labels. Integer/float modes map labels to the legacy categories below. Unknown/empty labels use 0.
+
+| Number | Low/mid mood | High mood |
+| --- | --- | --- |
 | 1 | Intro | Intro 1/2 |
-| 2 | Verse 1-6  | Up 1-3 |
+| 2 | Verse 1–6 | Up 1–3 |
 | 3 | Chorus | Chorus 1/2 |
 | 4 | Bridge | Down |
 | 5 | Outro | Outro 1/2 |
 
-- `osc.trigger_autorelease`
-If you want so emulate a button press/tap, enabling this option will make so that triggers also send an off message. On the beat `1.0` will be sent, then 1/5th subdivision later `0.0` will be sent.
+### Track file
 
-### Frequent message toggles
-Below are settings for toggling messages which are sent very rapidly, which might overload the receiver/channel. Therefore most of them are turned off by default.
+| Key | Value |
+| --- | --- |
+| `file.enabled` | Enable current-track output. |
+| `file.filename` | Output path. Default `current_track.txt`. |
 
-If `[deck type]` is `master`, then it enables values when `[deck]` is `master`. If `[deck type]` is `n`, then it enables values for `[deck]`=`0`,`1`,`2` or `3`.
+The file is rewritten on observed master-track change. Its three lines contain title, artist and album in that order.
 
-The below is listed as `config key`: `what addresses it enables`
-- `osc.msg.[deck type]/beat/subdiv <x: float>,<y: float>,...`: `/[deck]/beat/subdiv/x`, `/[deck]/beat/subdiv/y`...
-- `osc.msg.[deck type]/beat/trigger <x: float>,<y: float>,...`: `/[deck]/beat/trigger/x`, `/[deck]/beat/trigger/y`...
-- `osc.msg.[deck type]/time <bool>`: `/[deck]/time`
-- `osc.msg.[deck type]/phrase <bool>`: `/[deck]/phrase/current`, `/[deck]/phrase/next`, `/[deck]/phrase/countin`
-- `osc.msg.[deck type]/time <bool>`: `/time/[deck]`
-- `osc.msg.[deck type]/phrase <bool>`: `/phrase/[deck]/current`, `/phrase/[deck]/next`, `/phrase/[deck]/countin`
+### Setlist file
 
-### All OSC messages/addresses
-`[deck]` can be `master` for the current active deck or an index (`1|2|3|4`) for a specific deck.
- - `/[deck]/bpm/current` (float) Current BPM of the master deck
- - `/[deck]/bpm/original` (float) Original (non-pitched) BPM of the master deck
- - `/[deck]/beat/subdiv/[x:float]` (float) Normalised values 0-1 looping with an `x` beat intervals. 0.25 would be every 16th, 4 would be once per measure
- - `/[deck]/beat/trigger/[x:float]` (float) Triggers a message with value 1.0 with an `x` beat interval. Also send a "release" event, value `0.0` if `osc.trigger_autorelease` is enabled.
- - `/[deck]/time` (float) Current track position in seconds
- - `/[deck]/track/[title|artist|album]` (string) Title/artist/album of the current track.
- - `/[deck]/phrase/current` (float/int/string depending on config) The current phrase
- - `/[deck]/phrase/next` (float/int/string) The next phrase coming up
- - `/[deck]/phrase/countin` (float) Beats until the next phrase begins.
+| Key | Value |
+| --- | --- |
+| `setlist.enabled` | Enable setlist output. |
+| `setlist.separator` | Separator between artist and title. The bundled configuration uses `-`. |
+| `setlist.filename` | Output path. Default `setlist.txt`. |
 
-## Track to file
-- `file.enabled <true/false>`
-Whether to write the current master track to a file. Title, artist and album are written to separate lines.
+The first line is the start time in Unix seconds. Subsequent lines contain elapsed time since setlist start, followed by artist, separator and title. Existing files are resumed and repeated master-track entries are deduplicated across reloads.
 
-- `file.filename <string>`
-Filename to write the current track to. Default is `current_track.txt` in the same directory as the executable.
+### sACN
 
-## Setlist to file
-This module logs the current master track to a setlist file together with when it was played relative to setlist start. The first line in the file contains the setlist start time in Unix time. On startup, if there already is a setlist file, it will continue appending to it with timestamps relative to the creation of the setlist.
+| Key | Value |
+| --- | --- |
+| `sacn.enabled` | Enable sACN. |
+| `sacn.source` | Local IP address or IP:port. |
+| `sacn.targets` | Comma-separated target IPs or IP:port values in unicast mode. |
+| `sacn.priority` | Packet priority, 1–200. |
+| `sacn.start_channel` | First DMX channel, 1–511. Two channels are used. |
+| `sacn.universe` | Universe, 1–63999. |
+| `sacn.mode` | `multicast` or `unicast`. |
+| `sacn.source_name` | Source name (1–63 ASCII characters). Existing source names are preserved. |
 
-- `setlist.enabled <true/false>`
-Whether to enable setlist output.
+At `start_channel`, the tempo is sent as a rounded integer from 0–250. At `start_channel+1`, a wrapping beat counter increases from 0–255.
 
-- `setlist.separator <string>`
-Separator to use between title and artist in the setlist file. Default is `-`.
+## Troubleshooting
 
-- `setlist.filename <string>`
-Where to write the setlist file. Default is `setlist.txt` in the same directory as the executable.
+- **Rekordbox attachment fails.** Verify that the running app's exact build matches a supported profile. Quit any duplicate Rekordbox processes. Check memory-access permissions and follow [macOS setup](MACOS_SETUP.md).
+- **Some decks are unavailable.** Check the configured deck count against Rekordbox and the selected profile. Deck availability and source build appear in Setup.
+- **Analysis is missing or incomplete.** Streaming tracks can produce analysis incrementally. Phasepatch retries changes asynchronously and uses whatever valid analysis is available. Re-analyze the track in Rekordbox if files remain missing.
+- **Outputs are unavailable.** Open Patch for local initialization, activity, endpoint and error details. Check that the configured socket is available and that the receiver permits local network traffic.
+- **An app issue persists.** Open History → Diagnostics, copy the relevant log entries and [report the issue](https://github.com/adityarathod/phasepatch/issues). Include the Phasepatch version, Rekordbox build and deck configuration. For CLI diagnostics, enable `app.debug` and run `rkbx_link --headless` in Terminal.
 
-## sACN
-Sends the current tempo as an int on channel `start_channel` and a looping counter which increases on every beat on `start_channel+1`. Default name is "rkbx_link".
-- `sacn.enabled <true/false>` Enables sACN output
-- `sacn.source <x.x.x.x>` Local address to bind
-- `sacn.targets <x.x.x.x,x.x.x.x,...>` Comma-separated list of target IPs
-- `sacn.priority <int (1..200)>` sACN priority
-- `sacn.start_channel <int (1..=511)>` 1-indexed DMX channel offset. Needs two channels to send both tempo and beats.
-- `sacn.universe <int (1..=63999(` sACN universe to transmit to 
-- `sacn.mode <multicast|unicast>` Default: multicast
-- `sacn.source_name <string>` Max 63 ASCII chars to show as name of sender
+## Attribution and license
 
+Phasepatch is a modified version of [rkbx_link](https://github.com/grufkork/rkbx_link), created by grufkork and developed by its contributors. The original engine, outputs and community macOS support are the foundation of this fork. See the repository's commit history for contributor attribution.
 
-# Troubleshooting
-Try the following if you run into issues. If you even after going through all these still are having problems, please [open an issue](https://github.com/grufkork/rkbx_link/issues/new) on GitHub.
-
-### I get "Failed to read anlz file for deck #"
-This is a known issue mostly when loading tracks for the first time from streaming services. Eject and reload the track and it should be fine. The underlying cause is that the analysis file doesn't seem to yet properly exist when a non-analysed track is loaded for the first time. Should be fixable, and will probably be soon.
-
-### The program fails to connect to Rekordbox
-- Make sure you have selected the correct Rekordbox version in the config file.
-- Check that have the correct number of decks set in the config file. Selecting 4 decks when you only have 2 will prevent the program from connecting.
-- Ensure Rekordbox is running and has a track loaded in the deck you are trying to read.
-- Try updating the program or the offsets.
-
-### Some decks are not working
-Make sure you have the correct number of decks set in the config file.
-
-### The program starts and immediately disappears
-A catastrophic failure has occurred. Open a command prompt in the directory where rkbx_link.exe is located and run `rkbx_link.exe` from there. You can now see the error in the console. You will probably want to enable debug in the config, copy the output and open an issue on GitHub.
+Phasepatch is distributed under the GNU General Public License, version 3, as inherited from rkbx_link. The full original [LICENSE](LICENSE) is included in the source and application bundle. The software is provided without warranty. The [Phasepatch source repository](https://github.com/adityarathod/phasepatch) contains this modified version.

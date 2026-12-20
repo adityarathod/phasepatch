@@ -1,10 +1,15 @@
-use std::{collections::HashMap, fs::File, io::Read};
 use crate::memory::Pointer;
+use std::collections::HashMap;
 
 use crate::log::ScopedLogger;
 
 impl RekordboxOffsets {
-    pub fn from_lines(lines: &[String], logger: &ScopedLogger) -> Result<RekordboxOffsets, String> {
+    /// Profiles are compiled into Phasepatch from the reviewed macOS tables.
+    pub fn built_in(logger: ScopedLogger) -> Result<HashMap<String, RekordboxOffsets>, String> {
+        Self::from_text(include_str!("../data/offsets-macos"), &logger)
+    }
+
+    fn from_lines(lines: &[String], logger: &ScopedLogger) -> Result<RekordboxOffsets, String> {
         let mut rows = lines.iter().peekable();
 
         let rb_version = rows.next().ok_or("No lines left")?.to_string();
@@ -43,6 +48,12 @@ impl RekordboxOffsets {
             )?);
         }
 
+        if !(1..=4).contains(&current_bpm.len()) {
+            return Err(format!(
+                "Profile {rb_version} must contain one to four deck pointer sets"
+            ));
+        }
+
         Ok(RekordboxOffsets {
             rbversion: rb_version,
             sample_position,
@@ -53,30 +64,29 @@ impl RekordboxOffsets {
         })
     }
 
-    pub fn from_file(
-        name: &str,
-        logger: ScopedLogger,
+    fn from_text(
+        contents: &str,
+        logger: &ScopedLogger,
     ) -> Result<HashMap<String, RekordboxOffsets>, String> {
-        let Ok(mut file) = File::open(name) else {
-            return Err(format!("Could not open offset file {name}"));
-        };
-        let mut contents = String::new();
-        if file.read_to_string(&mut contents).is_err() {
-            return Err(format!("Could not read offset file {name}"));
-        }
-        drop(file);
-
-        let mut empty_line_count = 0;
-
         let mut map = HashMap::new();
-
-        let mut lines = vec![];
-        for line in contents.lines() {
+        let mut lines = Vec::new();
+        let mut empty_line_count = 0;
+        let mut append = |lines: &[String]| -> Result<(), String> {
+            if lines.is_empty() {
+                return Ok(());
+            }
+            let offsets = RekordboxOffsets::from_lines(lines, logger)?;
+            let version = offsets.rbversion.clone();
+            if map.insert(version.clone(), offsets).is_some() {
+                return Err(format!("Duplicate Rekordbox profile {version}"));
+            }
+            Ok(())
+        };
+        for line in contents.lines().map(str::trim) {
             if line.is_empty() {
                 empty_line_count += 1;
-                if empty_line_count >= 2 && !lines.is_empty() {
-                    let offsets = RekordboxOffsets::from_lines(&lines, &logger)?;
-                    map.insert(offsets.rbversion.clone(), offsets);
+                if empty_line_count >= 2 {
+                    append(&lines)?;
                     lines.clear();
                 }
             } else {
@@ -86,7 +96,10 @@ impl RekordboxOffsets {
                 }
             }
         }
-
+        append(&lines)?;
+        if map.is_empty() {
+            return Err("No Rekordbox offset profiles found".into());
+        }
         Ok(map)
     }
 }
@@ -106,7 +119,10 @@ pub struct RekordboxOffsets {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MasterDeckOffset {
     Index(Pointer),
-    PointerMatch { current: Pointer, decks: [Pointer; 4] },
+    PointerMatch {
+        current: Pointer,
+        decks: [Pointer; 4],
+    },
 }
 
 impl MasterDeckOffset {
@@ -133,10 +149,48 @@ impl MasterDeckOffset {
 mod tests {
     use super::*;
     use crate::log::Logger;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     fn logger() -> ScopedLogger {
-        ScopedLogger::new(&Rc::new(Logger::new(false)), "offset test")
+        ScopedLogger::new(&Arc::new(Logger::new(false)), "offset test")
+    }
+
+    #[test]
+    fn embedded_profiles_include_the_locally_validated_macos_build() {
+        let profiles = RekordboxOffsets::built_in(logger()).unwrap();
+        let mut versions: Vec<_> = profiles.keys().map(String::as_str).collect();
+        versions.sort_unstable();
+        assert_eq!(versions, ["7.2.17", "7.2.18", "7.2.20", "7.2.8"]);
+        for offsets in profiles.values() {
+            assert_eq!(offsets.current_bpm.len(), 4);
+            assert_eq!(offsets.sample_position.len(), 4);
+            assert_eq!(offsets.track_info.len(), 4);
+            assert_eq!(offsets.anlz_path.len(), 4);
+        }
+        let current = &profiles["7.2.20"];
+        assert_eq!(
+            current.current_bpm[0],
+            Pointer::new(vec![0x56ABE20, 0, 0x2D8], 0x188)
+        );
+        assert_eq!(
+            current.sample_position[1],
+            Pointer::new(vec![0x56ABE20, 8, 0x2D8], 0x120)
+        );
+        let expected = MasterDeckOffset::from_string(
+            "match 574B9D0 C8 448 188 | 56ABE20 0 2D8 C0 | 56ABE20 8 2D8 C0 | 56ABE20 10 2D8 C0 | 56ABE20 18 2D8 C0",
+            &logger(),
+        ).unwrap();
+        assert_eq!(current.masterdeck_index, expected);
+    }
+
+    #[test]
+    fn empty_incomplete_or_duplicate_profiles_are_rejected() {
+        let log = logger();
+        assert!(RekordboxOffsets::from_text("# empty\n", &log).is_err());
+        assert!(RekordboxOffsets::from_text("7.2.20\n123 4\n", &log).is_err());
+        let profile = "7.2.20\n123 4\n10 12\n20 21\n30 31\n40 41";
+        assert!(RekordboxOffsets::from_text(profile, &log).is_ok());
+        assert!(RekordboxOffsets::from_text(&format!("{profile}\n\n\n{profile}"), &log).is_err());
     }
 
     #[test]
@@ -169,7 +223,3 @@ mod tests {
         }
     }
 }
-
-
-
-

@@ -1,292 +1,388 @@
-use beatkeeper::BeatKeeper;
-use log::{Logger, ScopedLogger};
-use outputmodules::ModuleDefinition;
-use std::path::Path;
-use std::{fs, rc::Rc};
+#[cfg(not(target_os = "macos"))]
+compile_error!("Phasepatch supports macOS only.");
 
-mod offsets;
-use offsets::RekordboxOffsets;
-
-mod outputmodules;
-
+mod analysis;
 mod beatkeeper;
 mod config;
+mod engine;
 mod log;
-mod utils;
 mod memory;
+mod offsets;
+mod outputmodules;
+mod ui;
+mod utils;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-#[cfg(feature = "dev")]
-const LICENSE_SERVER: &str = "localhost:4000";
-#[cfg(not(feature = "dev"))]
-const LICENSE_SERVER: &str = "3gg.se:4000";
+use gpui::prelude::*;
+use gpui::{
+    actions, div, px, size, App, AppContext, Bounds, Context, FontWeight, Menu, MenuItem, QuitMode,
+    Render, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
 
-#[cfg(feature = "dev")]
-const REPO: &str = "grufkork/rkbx_link/rewrite";
-#[cfg(not(feature = "dev"))]
-const REPO: &str = "grufkork/rkbx_link/refs/heads/master";
+use beatkeeper::BeatKeeper;
+use config::Config;
+use engine::{cmp_versions, VERSION};
+use log::{Logger, ScopedLogger};
+use offsets::RekordboxOffsets;
+use outputmodules::all_module_definitions;
+use ui::RkbxApp;
 
-#[cfg(target_os = "windows")]
-const OFFSETS_PATH: &str = "./data/offsets";
-#[cfg(target_os = "macos")]
-const OFFSETS_PATH: &str = "./data/offsets-macos";
+actions!(phasepatch, [AboutPhasepatch, QuitPhasepatch]);
+
+struct AboutView;
+
+impl Render for AboutView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::ui::theme::*;
+        div()
+            .size_full()
+            .bg(BG_APP)
+            .text_color(TEXT_PRIMARY)
+            .font_family(FONT_SANS)
+            .flex()
+            .flex_col()
+            .justify_center()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Phasepatch"),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(TEXT_SECONDARY)
+                    .child(format!("Version {VERSION}")),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .child("Performance monitor and signal routing for Rekordbox"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(TEXT_SECONDARY)
+                    .child("Modified from rkbx_link by grufkork and contributors"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(TEXT_SECONDARY)
+                    .child("GNU General Public License v3 · provided without warranty"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.))
+                    .child(
+                        action_button("about-upstream", "Upstream rkbx_link", false).on_click(
+                            |_, _, cx| cx.open_url("https://github.com/grufkork/rkbx_link"),
+                        ),
+                    )
+                    .child(
+                        action_button("about-source", "Phasepatch source & license", false)
+                            .on_click(|_, _, cx| {
+                                cx.open_url("https://github.com/adityarathod/phasepatch")
+                            }),
+                    ),
+            )
+    }
+}
+
+fn install_app_menu(cx: &mut App) {
+    cx.on_action(|_: &QuitPhasepatch, cx| cx.quit());
+    cx.on_action(|_: &AboutPhasepatch, cx| {
+        let bounds = Bounds::centered(None, size(px(460.), px(260.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("About Phasepatch".into()),
+                    ..Default::default()
+                }),
+                is_resizable: false,
+                is_minimizable: false,
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| AboutView),
+        )
+        .detach();
+    });
+    cx.set_menus([Menu::new("Phasepatch").items([
+        MenuItem::action("About Phasepatch", AboutPhasepatch),
+        MenuItem::separator(),
+        MenuItem::action("Quit Phasepatch", QuitPhasepatch),
+    ])]);
+}
 
 fn main() {
-    println!();
-    println!("======================================================================");
-    println!();
-    println!("Rekordbox Link v{VERSION}");
-    println!("Updates          https://github.com/grufkork/rkbx_link/releases/latest");
-    println!("Get a license    https://3gg.se/products/rkbx_link");
-    println!("Repo and docs    https://github.com/grufkork/rkbx_link");
-    println!("Missing a feature? Spotted a bug? Just shoot me a message!");
-    println!();
-    println!("======================================================================");
-    println!();
-
-    let logger = Rc::new(Logger::new(true));
-
-    if let Err(e) = fs::create_dir("./data") {
-        match e.kind() {
-            std::io::ErrorKind::AlreadyExists => {} // Directory already exists, no problem
-            _ => {
-                logger.error("App", &format!("Failed to create data directory: {e}"));
-                enter_to_exit();
-                return;
-            }
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(index) = args.iter().position(|arg| arg == "--fixture") {
+        let paths = args[index + 1..]
+            .iter()
+            .map(PathBuf::from)
+            .collect::<Vec<_>>();
+        if paths.is_empty() || paths.len() > 4 {
+            eprintln!(
+                "Usage: rkbx_link --fixture <ANLZ.DAT|--empty|--unsupported> [up to four slots]"
+            );
+            return;
         }
-    }
-
-    let mut config = config::Config::read(ScopedLogger::new(&logger, "Config"));
-    let yes_to_all = config.get_or_default("app.yes_to_all", false);
-
-    let logger = Rc::new(Logger::new(config.get_or_default("app.debug", true)));
-    config.logger = ScopedLogger::new(&logger, "Config");
-    let applogger = ScopedLogger::new(&logger, "App");
-
-    let modules = vec![
-        ModuleDefinition::new(
-            "link",
-            "Ableton Link",
-            outputmodules::abletonlink::AbletonLink::create,
-        ),
-        ModuleDefinition::new("osc", "OSC", outputmodules::osc::Osc::create),
-		ModuleDefinition::new("sacn", "sACN", outputmodules::sacn::Sacn::create),
-        ModuleDefinition::new("file", "File", outputmodules::file::File::create),
-        ModuleDefinition::new(
-            "setlist",
-            "Setlist",
-            outputmodules::setlist::Setlist::create,
-        ),
-        ModuleDefinition::new(
-            "display",
-            "Live Display",
-            outputmodules::display::Display::create,
-        ),
-    ];
-
-    let mut update = config.get_or_default("app.auto_update", true);
-    if !Path::new(OFFSETS_PATH).exists() {
-        applogger.err("No offset file found, updating...");
-        update = true;
-    }
-
-    let license = config.get_or_default::<String>("app.licensekey", "evaluation".to_string());
-    update_routine(&license, REPO, ScopedLogger::new(&logger, "Update"), update, yes_to_all);
-
-    let offsets =
-        match RekordboxOffsets::from_file(OFFSETS_PATH, ScopedLogger::new(&logger, "Parser")) {
-            Ok(offsets) => offsets,
-            Err(e) => {
-                applogger.err(&format!("Failed to parse offsets: {e}"));
-                applogger.err("Enable debug in config for details");
-                enter_to_exit();
-                return;
-            }
-        };
-
-    let mut versions: Vec<String> = offsets.keys().map(|x| x.to_string()).collect();
-    versions.sort();
-    versions.reverse();
-
-    applogger.info(&format!("Rekordbox versions available: {versions:?}"));
-
-    let selected_version = if let Some(version) = config.get("keeper.rekordbox_version") {
-        version
+        run_gui(Some(paths));
+    } else if args.iter().any(|arg| arg == "--headless" || arg == "--cli") {
+        run_headless();
     } else {
-        applogger.warn("No version specified in config, using latest version");
-        versions[0].clone()
-    };
+        run_gui(None);
+    }
+}
 
-    applogger.info(&format!("Targeting Rekordbox version: {selected_version}"));
+fn bundle_resources_dir(exe_path: &Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    Some(contents_dir.join("Resources"))
+}
 
-    let offset = if let Some(offset) = offsets.get(&selected_version) {
-        offset
-    } else {
-        applogger.err(&format!(
-            "Offsets for Rekordbox version {selected_version} not available"
+fn seed_file_if_missing(src: &Path, dst: &Path, logger: &Arc<Logger>) {
+    if dst.exists() || !src.exists() {
+        return;
+    }
+    let result = (|| -> io::Result<()> {
+        let directory = dst.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "No destination directory")
+        })?;
+        fs::create_dir_all(directory)?;
+        let staged = directory.join(format!(
+            ".phasepatch-seed-{}-{}",
+            std::process::id(),
+            dst.file_name().unwrap_or_default().to_string_lossy()
         ));
-        enter_to_exit();
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)?;
+        let result = (|| -> io::Result<()> {
+            io::copy(&mut fs::File::open(src)?, &mut file)?;
+            file.sync_all()?;
+            drop(file);
+            // Link the complete file only if the destination still does not exist.
+            match fs::hard_link(&staged, dst) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                result => result,
+            }
+        })();
+        let _ = fs::remove_file(staged);
+        result
+    })();
+    match result {
+        Ok(()) => logger.info("App", &format!("Seeded {} from app bundle", dst.display())),
+        Err(e) => logger.warning("App", &format!("Failed to seed {}: {e}", dst.display())),
+    }
+}
+
+fn prepare_working_directory(logger: &Arc<Logger>) {
+    let Some(resources_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| bundle_resources_dir(&exe))
+    else {
         return;
     };
 
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+
+    let app_dir = home
+        .join("Library")
+        .join("Application Support")
+        .join("rkbx_link");
+
+    if let Err(e) = fs::create_dir_all(&app_dir) {
+        logger.error(
+            "App",
+            &format!(
+                "Failed to create app data directory {}: {e}",
+                app_dir.display()
+            ),
+        );
+        return;
+    }
+
+    seed_file_if_missing(
+        &resources_dir.join("config"),
+        &app_dir.join("config"),
+        logger,
+    );
+
+    if let Err(e) = std::env::set_current_dir(&app_dir) {
+        logger.error(
+            "App",
+            &format!(
+                "Failed to switch working directory to {}: {e}",
+                app_dir.display()
+            ),
+        );
+    } else {
+        logger.info(
+            "App",
+            &format!("Using app data directory: {}", app_dir.display()),
+        );
+    }
+}
+
+fn run_gui(fixture_paths: Option<Vec<PathBuf>>) {
+    let logger = Arc::new(Logger::new(true));
+    if fixture_paths.is_none() {
+        prepare_working_directory(&logger);
+    }
+    let mut config = if fixture_paths.is_none() {
+        Config::read(ScopedLogger::new(&logger, "Config"))
+    } else {
+        Config::from_map(Default::default(), ScopedLogger::new(&logger, "Config"))
+    };
+    let debug_enabled = config.get_or_default_silent("app.debug", true);
+    logger.set_debug_enabled(debug_enabled);
+    config.logger = ScopedLogger::new(&logger, "Config");
+
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx: &mut App| {
+            install_app_menu(cx);
+            let window_size = size(px(940.0), px(660.0));
+            let bounds = Bounds::centered(None, window_size, cx);
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(740.0), px(520.0))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(SharedString::from(format!("Phasepatch v{VERSION}"))),
+                    appears_transparent: false,
+                    ..Default::default()
+                }),
+                focus: true,
+                show: true,
+                is_movable: true,
+                is_resizable: true,
+                is_minimizable: true,
+                ..Default::default()
+            };
+
+            if let Some(paths) = fixture_paths {
+                cx.open_window(options, move |_window, cx| {
+                    cx.new(|cx| ui::FixtureMonitor::new(paths, cx))
+                })
+                .detach();
+            } else {
+                cx.open_window(options, move |_window, cx| {
+                    cx.new(|cx| RkbxApp::new(config, logger, cx))
+                })
+                .detach();
+            }
+
+            cx.activate(true);
+        });
+}
+
+fn run_headless() {
+    println!();
+    println!("======================================================================");
+    println!("Phasepatch v{VERSION} (rkbx_link headless mode)");
+    println!("======================================================================");
+    println!();
+
+    let logger = Arc::new(Logger::new_cli(true));
+    prepare_working_directory(&logger);
+
+    let mut config = Config::read(ScopedLogger::new(&logger, "Config"));
+    let debug_enabled = config.get_or_default("app.debug", true);
+    logger.set_debug_enabled(debug_enabled);
+    config.logger = ScopedLogger::new(&logger, "Config");
+    let applogger = ScopedLogger::new(&logger, "App");
+
+    let offsets = match RekordboxOffsets::built_in(ScopedLogger::new(&logger, "Offsets")) {
+        Ok(offsets) => offsets,
+        Err(e) => {
+            applogger.err(&format!("Failed to load built-in offsets: {e}"));
+            return;
+        }
+    };
+
+    let mut versions: Vec<&String> = offsets.keys().collect();
+    versions.sort_by(|a, b| cmp_versions(b, a));
+
+    let target_version = if let Some(version) = config.get::<String>("keeper.rekordbox_version") {
+        version
+    } else if let Some(latest) = versions.first() {
+        applogger.info(&format!("Defaulting to version {latest}"));
+        (*latest).clone()
+    } else {
+        applogger.err("Built-in offsets contain no versions");
+        return;
+    };
+
+    let Some(offset) = offsets.get(&target_version) else {
+        applogger.err(&format!(
+            "No built-in profile for Rekordbox {target_version}"
+        ));
+        return;
+    };
+
+    applogger.info(&format!("Targeting Rekordbox version {target_version}"));
     BeatKeeper::start(
         offset.clone(),
-        modules,
+        all_module_definitions(),
         config,
         ScopedLogger::new(&logger, "BeatKeeper"),
     );
 }
 
-fn update_routine(license: &str, repo: &str, logger: ScopedLogger, update_offsets: bool, is_yes_to_all: bool) {
-    logger.info("Checking for updates...");
-    // Exe update
-    let new_exe_version = match get_git_file_http("version_exe", repo) {
-        Ok(version) => version,
-        Err(e) => {
-            logger.err(&format!(
-                "Failed to fetch new executable version from repository: {e}"
-            ));
-            return;
-        }
-    };
-    let new_exe_version = new_exe_version.trim();
+#[cfg(test)]
+mod main_tests {
+    use super::bundle_resources_dir;
+    use std::path::{Path, PathBuf};
 
-    if new_exe_version == VERSION {
-        logger.info(&format!("Program up to date (v{new_exe_version})"));
-    } else {
-        logger.warn(" ");
-        logger.warn(&format!(
-            "   !! An executable update available is available: v{new_exe_version} !!"
-        ));
-        logger.warn("Update the program to get the latest offset updates");
-        logger.warn("https://github.com/grufkork/rkbx_link/releases/latest");
-        logger.warn("");
-        return;
+    #[test]
+    fn bundle_seeding_is_idempotent_and_preserves_operator_files() {
+        use super::*;
+        let directory =
+            std::env::temp_dir().join(format!("phasepatch-seed-test-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("default-config");
+        let target = directory.join("user/config");
+        fs::write(&source, "keeper.decks 2\n").unwrap();
+        let logger = Arc::new(Logger::new(false));
+        seed_file_if_missing(&source, &target, &logger);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keeper.decks 2\n");
+        fs::write(&target, "keeper.decks 3\n").unwrap();
+        seed_file_if_missing(&source, &target, &logger);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keeper.decks 3\n");
+        fs::remove_dir_all(directory).unwrap();
     }
 
-    if !update_offsets {
-        logger.info("Auto update disabled, skipping offset update check");
-        return;
-    }
+    #[test]
+    fn bundle_resources_dir_detects_macos_app_bundle() {
+        let exe = Path::new("/Applications/rkbx_link.app/Contents/MacOS/rkbx_link");
+        assert_eq!(
+            bundle_resources_dir(exe),
+            Some(PathBuf::from(
+                "/Applications/rkbx_link.app/Contents/Resources"
+            ))
+        );
 
-    // Offset update
-    let Ok(new_offset_version) = get_licensed_file("version_offsets", license, &logger) else {
-        logger.err("Failed to fetch new offset version");
-        return;
-    };
-    let Ok(new_offset_version) = new_offset_version.trim().parse::<i32>() else {
-        logger.err(&format!(
-            "Failed to parse new offset version: {new_offset_version}"
-        ));
-        return;
-    };
-
-    let mut update_offsets = false;
-
-    if Path::new(OFFSETS_PATH).exists() {
-        if Path::new("./data/version_offsets").exists() {
-            match fs::read_to_string("./data/version_offsets") {
-                Ok(version_offsets) => {
-                    if let Ok(version) = version_offsets.trim().parse::<i32>() {
-                        if version < new_offset_version {
-                            logger.info("Offset update available");
-                            update_offsets = true;
-                        } else {
-                            logger.info(&format!("Offsets up to date (v{new_offset_version})"));
-                        }
-                    } else {
-                        logger.err("Failed to parse version_offsets file");
-                        update_offsets = true;
-                    }
-                }
-                Err(e) => {
-                    logger.err(&format!("Failed to read version_offsets file: {e}"));
-                    update_offsets = true;
-                }
-            }
-        } else {
-            logger.warn("Missing version_offsets file");
-            update_offsets = true;
-        }
-    } else {
-        logger.warn("Missing offsets file");
-        update_offsets = true;
-    }
-
-    if update_offsets && y_n("Update offsets?", is_yes_to_all) {
-        // Offset update available
-        logger.info("Downloading offsets...");
-        match get_licensed_file("offsets", license, &logger) {
-            Ok(offsets) => {
-                std::fs::write(OFFSETS_PATH, offsets).expect("Failed to write offsets file!");
-                std::fs::write("./data/version_offsets", new_offset_version.to_string()).expect("Failed to write version_offsets file!");
-                logger.good("Offsets updated");
-            }
-            Err(e) => {
-                logger.err(&format!("Failed to fetch offsets from server: {e}"));
-            }
-        }
+        let dev_exe = Path::new("/tmp/phasepatch/target/debug/rkbx_link");
+        assert_eq!(bundle_resources_dir(dev_exe), None);
     }
 }
-
-fn get_git_file_http(path: &str, repo: &str) -> Result<String, String> {
-    let url = format!("https://raw.githubusercontent.com/{repo}/{path}");
-    let Ok(res) = reqwest::blocking::get(&url) else {
-        return Err(format!("Get error: {}", &url));
-    };
-    if res.status().is_success() {
-        Ok(res.text().map_err(|e| e.to_string())?)
-    } else {
-        Err(format!("Get error {}: {}", res.status(), &url))
-    }
-}
-
-fn get_licensed_file(path: &str, license: &str, logger: &ScopedLogger) -> Result<String, String> {
-    let url = format!("https://{LICENSE_SERVER}/{path}?license={license}");
-    logger.debug(&format!("Fetching: {}", &url));
-    let client = reqwest::blocking::Client::builder()
-        .danger_accept_invalid_certs(cfg!(feature = "dev"))
-        .build()
-        .unwrap();
-
-    let res = match client.get(&url).send() {
-        Ok(res) => res,
-        Err(e) => return Err(format!("Get error: {e}")),
-    };
-
-    logger.debug(&format!("{}: {}", res.status(), &url));
-
-    match res.status() {
-        reqwest::StatusCode::UNAUTHORIZED => {
-            logger.warn("Evaluation or invalid license. Check your license key and try again.");
-            Err("Unauthorized".to_string())
-        }
-        reqwest::StatusCode::OK => Ok(res.text().map_err(|e| e.to_string())?),
-        _ => Err(format!("Get error {}: {}", res.status(), &url)),
-    }
-}
-
-fn y_n(msg: &str, is_yes_to_all: bool) -> bool {
-    if is_yes_to_all {
-        return true;
-    }
-
-    use std::io::{self, Write};
-    let mut input = String::new();
-    print!("{msg} (y/n): ");
-    io::stdout().flush().unwrap();
-    io::stdin().read_line(&mut input).unwrap();
-    matches!(input.trim().to_lowercase().as_str(), "y" | "yes")
-}
-
-fn enter_to_exit() {
-    use std::io::{self, Write};
-    let mut input = String::new();
-    print!("Press Enter to exit...");
-    io::stdout().flush().unwrap();
-    io::stdin().read_line(&mut input).unwrap();
-}
-
-// !cargo r
