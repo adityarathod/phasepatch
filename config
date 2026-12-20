@@ -14,7 +14,7 @@ app.yes_to_all false
 
 # == Beatkeeper ==
 # Rekordbox version to target
-keeper.rekordbox_version 7.2.2
+keeper.rekordbox_version 7.2.20
 # How often to fetch song position in Hz
 keeper.update_rate 120
 # Every nth update, perform a slow update
@@ -35,7 +35,7 @@ display.interval 1.0
 
 
 # == Ableton Link ==
-link.enabled true
+link.enabled false
 # Cumulative time error before forcing a correction
 link.cumulative_error_tolerance 0.05
 
@@ -49,9 +49,11 @@ osc.destination 127.0.0.1:4460
 # Time-critical OSC messages will be sent at update_rate/this value.
 # Increasing this saves bandwidth
 # Not all apps can handle 120*n messages per second
-osc.send_every_nth 2
+osc.send_every_nth 1
+# Resend cached track title, artist, and album every N seconds; 0 disables repeats.
+osc.metadata_interval 1.0
 # Format for phrase output [string, int, float]
-osc.phrase_output_format int
+osc.phrase_output_format string
 # Also send a 0 value to simulate the release of a button for triggers
 osc.trigger_autorelease false
 
@@ -59,17 +61,17 @@ osc.trigger_autorelease false
 # "master" enables messages from the current active deck
 # "n" enables sending of all decks on separate addresses
 # See readme for details
-osc.msg.master/time false
-osc.msg.master/phrase false
+osc.msg.master/time true
+osc.msg.master/phrase true
 
 osc.msg.n/time false
-osc.msg.n/phrase false
+osc.msg.n/phrase true
 
 # Send the current beat as a fraction of an interval
 # Or send a trigger message every interval
 # Comma separated floats signify the period (0.25=every 16th, 1=every beat). Empty to disable
 osc.msg.master/beat/subdiv 4
-osc.msg.master/beat/trigger
+osc.msg.master/beat/trigger 1
 
 osc.msg.n/beat/subdiv
 osc.msg.n/beat/trigger

@@ -1,93 +1,113 @@
 #!/bin/bash
 
-set -e
+set -euo pipefail
+umask 077
 
-echo "=== Resigning Rekordbox with get-task-allow ==="
-echo ""
-echo "This will:"
-echo "  1. Extract current Rekordbox entitlements"
-echo "  2. Add get-task-allow entitlement"
-echo "  3. Remove Apple's notarization and re-sign"
-echo ""
-echo "WARNING: Rekordbox will no longer be notarized by Apple after this."
-echo "         You may get security warnings when launching it."
-echo ""
-read -p "Continue? (y/n) " -n 1 -r
-echo
-if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-    echo "Cancelled."
+APP='/Applications/rekordbox 7/rekordbox.app'
+ENTITLEMENT='com\.apple\.security\.get-task-allow'
+WORK=''
+STAGE=''
+SUCCESS=0
+
+fail() {
+    echo "error: $*" >&2
     exit 1
+}
+
+cleanup() {
+    local status=$?
+    trap - EXIT HUP INT TERM
+    # Inspect paths, not flags: a signal may arrive immediately after a move.
+    if [[ -n "$STAGE" ]]; then
+        if sudo test -d "$STAGE/original.app"; then
+            if [[ "$SUCCESS" -eq 0 ]]; then
+                echo 'restoring the original app...' >&2
+                if { [[ ! -e "$APP" ]] || sudo mv "$APP" "$STAGE/failed.app"; } &&
+                    sudo mv "$STAGE/original.app" "$APP"; then
+                    sudo rm -rf "$STAGE" || true
+                else
+                    echo "automatic restore failed; original retained at: $STAGE/original.app" >&2
+                    status=1
+                fi
+            else
+                echo "original backup retained at: $STAGE/original.app"
+            fi
+        else
+            sudo rm -rf "$STAGE" || true
+        fi
+    fi
+    [[ -z "$WORK" ]] || rm -rf "$WORK"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+ensure_stopped() {
+    local status=0
+    pgrep -x rekordbox >/dev/null || status=$?
+    case "$status" in
+        0) fail 'quit rekordbox before re-signing.' ;;
+        1) ;;
+        *) fail 'could not check whether rekordbox is running.' ;;
+    esac
+}
+
+validate_plist() {
+    [[ -s "$1" ]] && plutil -lint "$1" >/dev/null
+}
+
+verify_entitlement() {
+    local value
+    validate_plist "$1" &&
+        value=$(plutil -extract "$ENTITLEMENT" raw -expect bool "$1") &&
+        [[ "$value" == true ]]
+}
+
+[[ -d "$APP" && ! -L "$APP" ]] || fail "app missing or symlinked: $APP"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/rekordbox-resign.XXXXXX")
+
+# Explicit XML is required for plist tools. Never treat empty output as success.
+if ! codesign -d --entitlements - --xml "$APP" > "$WORK/entitlements.plist" ||
+    ! validate_plist "$WORK/entitlements.plist"; then
+    fail 'could not extract valid entitlements. repair/reinstall rekordbox first; the app has not been changed.'
 fi
 
-echo ""
-echo "Step 1: Extracting current entitlements from Rekordbox..."
-TEMP_ENTITLEMENTS=$(mktemp ./rekordbox_entitlements.XXXXXX.plist)
+# Escaped dots address a literal key. Replace also inserts a missing key and
+# corrects an existing false value without modifying nested dictionaries.
+plutil -replace "$ENTITLEMENT" -bool YES "$WORK/entitlements.plist"
+verify_entitlement "$WORK/entitlements.plist" || fail 'could not set get-task-allow to boolean true.'
+ensure_stopped
 
-# Check if Rekordbox is signed
-if codesign -d "/Applications/rekordbox 7/rekordbox.app" 2>&1 | grep -q "code object is not signed"; then
-    echo "✗ Rekordbox is already unsigned"
-    echo ""
-    echo "This script can only extract entitlements from a signed Rekordbox."
-    echo "To fix this:"
-    echo "  1. Reinstall Rekordbox from Pioneer's website"
-    echo "  2. Run this script again before launching Rekordbox"
-    echo ""
-    echo "Alternatively, if you know Rekordbox already has get-task-allow,"
-    echo "you don't need to run this script again."
-    rm "$TEMP_ENTITLEMENTS"
-    exit 1
+echo 'this replaces the vendor signature with an ad-hoc signature and enables debugger access.'
+echo 'macos may block launching the modified app. an original backup will be retained.'
+read -r -p 'continue? (y/n) ' REPLY
+[[ "$REPLY" =~ ^[Yy]$ ]] || { echo 'cancelled.'; exit 0; }
+
+sudo -v
+# Stage beside the app so the final moves stay on the same filesystem.
+STAGE=$(sudo mktemp -d "${APP%/*}/.rekordbox-resign.XXXXXX")
+sudo ditto "$APP" "$STAGE/rekordbox.app"
+
+# Sign only the outer app: preserve nested components' individual entitlements.
+# --force replaces its signature without first leaving an unsigned app behind.
+sudo codesign --force --sign - --entitlements "$WORK/entitlements.plist" "$STAGE/rekordbox.app"
+sudo codesign --verify --deep --strict --verbose=2 "$STAGE/rekordbox.app"
+sudo codesign -d --entitlements - --xml "$STAGE/rekordbox.app" > "$WORK/signed.plist"
+verify_entitlement "$WORK/signed.plist" || fail 'signed copy does not have boolean get-task-allow=true.'
+plutil -convert xml1 "$WORK/entitlements.plist"
+plutil -convert xml1 "$WORK/signed.plist"
+cmp -s "$WORK/entitlements.plist" "$WORK/signed.plist" || fail 'signed entitlements differ from the requested entitlements.'
+
+ensure_stopped
+sudo mv "$APP" "$STAGE/original.app"
+sudo mv "$STAGE/rekordbox.app" "$APP"
+sudo codesign --verify --deep --strict --verbose=2 "$APP"
+SUCCESS=1
+
+echo 'done: signature verified and get-task-allow is boolean true.'
+echo 'gatekeeper assessment (separate from signature validity):'
+if ! spctl -a -vv "$APP"; then
+    echo 'gatekeeper did not accept the app; ad-hoc signing does not provide vendor notarization.'
 fi
-
-# Extract existing entitlements
-if ! codesign -d --entitlements :- "/Applications/rekordbox 7/rekordbox.app" 2>/dev/null > "$TEMP_ENTITLEMENTS"; then
-    echo "✗ Failed to extract entitlements from Rekordbox"
-    echo "  Make sure Rekordbox is installed at: /Applications/rekordbox 7/rekordbox.app"
-    rm "$TEMP_ENTITLEMENTS"
-    exit 1
-fi
-
-echo "✓ Extracted existing entitlements"
-
-# Check if get-task-allow is already present
-if grep -q "com.apple.security.get-task-allow" "$TEMP_ENTITLEMENTS"; then
-    echo "✓ get-task-allow already present in entitlements"
-else
-    echo "Adding get-task-allow to entitlements..."
-    # Insert get-task-allow before closing </dict>
-    sed -i '' 's|</dict>|    <key>com.apple.security.get-task-allow</key>\
-    <true/>\
-</dict>|' "$TEMP_ENTITLEMENTS"
-fi
-
-echo ""
-echo "Step 2: Removing existing signature (if present)..."
-sudo codesign --remove-signature "/Applications/rekordbox 7/rekordbox.app" 2>/dev/null || echo "  (No signature to remove)"
-
-echo ""
-echo "Step 3: Re-signing with updated entitlements..."
-sudo codesign -s - --deep --force --entitlements "$TEMP_ENTITLEMENTS" "/Applications/rekordbox 7/rekordbox.app"
-
-# Clean up temp file
-rm "$TEMP_ENTITLEMENTS"
-
-echo ""
-echo "Step 4: Verifying new signature..."
-if codesign -d --entitlements - "/Applications/rekordbox 7/rekordbox.app/Contents/MacOS/rekordbox" 2>&1 | grep -q "get-task-allow"; then
-    echo "✓ get-task-allow is present!"
-else
-    echo "✗ Failed to add entitlement"
-    exit 1
-fi
-
-echo ""
-echo "Step 5: Testing notarization status..."
-spctl -a -vv "/Applications/rekordbox 7/rekordbox.app" 2>&1 || echo "(Rekordbox is no longer notarized - this is expected)"
-
-echo ""
-echo "=== Done! ==="
-echo ""
-echo "Now test:"
-echo "  1. Library injection should work (no longer notarized)"
-echo "  2. Memory reading should work (has get-task-allow)"
-echo ""
-echo "Try running: sudo target/release/rkbx_link"

@@ -33,9 +33,6 @@ impl MemReader{
     pub fn new_value<T>(&self, offsets: &Pointer) -> Result<Value<T>, MemoryReadError>{
         Value::new(self, offsets)
     } 
-    pub fn new_values<T>(&self, pointers: &[Pointer]) -> Result<Vec<Value<T>>, MemoryReadError> {
-        pointers.iter().map(|x| self.new_value(x)).collect()
-    }
 
     pub fn new_pointerchain_value<T>(&self, offsets: Pointer) -> PointerChainValue<T>{
         PointerChainValue::new(self, offsets)
@@ -54,6 +51,12 @@ impl MemReader{
         self.backend.read::<T>(address)
     }
 
+    /// Resolve the chain without dereferencing its final offset. This is also
+    /// needed when a chain describes an object's address rather than a value.
+    pub fn resolve_address(&self, pointer: &Pointer) -> Result<usize, MemoryReadError> {
+        pointer.resolve_with(self.base, |address| self.read::<usize>(address))
+    }
+
 }
 
 
@@ -64,17 +67,7 @@ pub struct Value<T> {
 
 impl<T> Value<T> {
     fn new(mem: &MemReader, pointer: &Pointer) -> Result<Value<T>, MemoryReadError> {
-        let mut address = mem.base;
-
-        for offset in &pointer.offsets {
-            address = mem.read::<usize>(address + offset).map_err(
-                |mut e|{
-                    e.pointer = Some(pointer.clone());
-                    e
-                }
-            )?
-        }
-        address += pointer.final_offset;
+        let address = mem.resolve_address(pointer)?;
 
         Ok(Value::<T> {
             address,
@@ -110,22 +103,32 @@ impl<T> PointerChainValue<T> {
     }
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 #[allow(dead_code)]
 pub enum MemoryReadErrorType{
     ProcessNotFound,
+    NullPointer,
     SnapshotFailed,
     ReadMemoryFailed,
     WriteMemoryFailed,
     ModuleNotFound,
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct MemoryReadError {
     pub pointer: Option<Pointer>,
     pub address: usize,
     pub detail: Option<String>,
     pub error_type: MemoryReadErrorType,
+}
+
+/// A null link is an absent object (e.g. an unloaded deck), not a failed OS read.
+pub fn optional_pointer_read<T>(result: Result<T, MemoryReadError>) -> Result<Option<T>, MemoryReadError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.error_type == MemoryReadErrorType::NullPointer => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(PartialEq, Clone, Debug)]
@@ -135,6 +138,29 @@ pub struct Pointer {
 }
 
 impl Pointer {
+    fn resolve_with(
+        &self,
+        base: usize,
+        mut read: impl FnMut(usize) -> Result<usize, MemoryReadError>,
+    ) -> Result<usize, MemoryReadError> {
+        let mut address = base;
+        for offset in &self.offsets {
+            address = read(address + offset).map_err(|mut error| {
+                error.pointer = Some(self.clone());
+                error
+            })?;
+            if address == 0 {
+                return Err(MemoryReadError {
+                    pointer: Some(self.clone()),
+                    address: 0,
+                    detail: Some("pointer chain contains an unloaded object".into()),
+                    error_type: MemoryReadErrorType::NullPointer,
+                });
+            }
+        }
+        Ok(address + self.final_offset)
+    }
+
     pub fn new(offests: Vec<usize>, final_offset: usize) -> Pointer {
         Pointer {
             offsets: offests,
@@ -167,6 +193,54 @@ impl fmt::Display for Pointer {
 
 fn hexparse(input: &str) -> Result<usize, String> {
     usize::from_str_radix(input, 16).map_err(|_| format!("Failed to parse hex value: {input}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_deck_link_stops_before_reading_a_low_address() {
+        let pointer = Pointer::new(vec![0x10, 8, 0x2D8], 0xC0);
+        let mut reads = Vec::new();
+        let result = pointer.resolve_with(0x1000, |address| {
+            reads.push(address);
+            Ok(0)
+        });
+        assert_eq!(reads, [0x1010]);
+        assert_eq!(optional_pointer_read(result).unwrap(), None);
+    }
+
+    #[test]
+    fn absent_objects_and_failed_memory_reads_are_distinct() {
+        let pointer = Pointer::new(vec![0x10], 0);
+        let result = pointer.resolve_with(0x1000, |address| Err(MemoryReadError {
+            pointer: None, address, detail: Some("access denied".into()),
+            error_type: MemoryReadErrorType::ReadMemoryFailed,
+        }));
+        let error = optional_pointer_read(result).unwrap_err();
+        assert_eq!(error.error_type, MemoryReadErrorType::ReadMemoryFailed);
+        assert_eq!(error.pointer, Some(pointer));
+    }
+
+    #[test]
+    fn object_chain_is_resolved_fresh_and_does_not_read_the_final_field() {
+        let pointer = Pointer::new(vec![0x10, 8, 0x2D8], 0xC0);
+        for object in [0x4000, 0x5000] {
+            let mut addresses = Vec::new();
+            let result = pointer.resolve_with(0x1000, |address| {
+                addresses.push(address);
+                Ok(match address {
+                    0x1010 => 0x2000,
+                    0x2008 => 0x3000,
+                    0x32D8 => object,
+                    _ => panic!("unexpected memory read"),
+                })
+            });
+            assert!(matches!(result, Ok(value) if value == object + 0xC0));
+            assert_eq!(addresses, [0x1010, 0x2008, 0x32D8]);
+        }
+    }
 }
 
 

@@ -7,6 +7,7 @@ use crate::outputmodules::ModuleDefinition;
 use crate::outputmodules::OutputModule;
 use crate::utils::PhraseParser;
 use crate::RekordboxOffsets;
+use crate::offsets::MasterDeckOffset;
 use crate::memory::PointerChainValue;
 use binrw::BinRead;
 use notify::Watcher;
@@ -16,7 +17,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use crate::memory::Value;
+use crate::memory::optional_pointer_read;
 
 
 
@@ -26,9 +27,9 @@ use crate::memory::Value;
 
 
 pub struct Rekordbox {
-    masterdeck_index: Value<u8>,
-    current_bpms: Vec<Value<f32>>,
-    sample_positions: Vec<Value<i64>>,
+    masterdeck_index: MasterDeckOffset,
+    current_bpms: Vec<PointerChainValue<f32>>,
+    sample_positions: Vec<PointerChainValue<i64>>,
     track_infos: Vec<PointerChainValue<[u8; 200]>>,
     anlz_paths: Vec<PointerChainValue<[u8; 500]>>,
     deckcount: usize,
@@ -40,19 +41,17 @@ impl Rekordbox {
     fn new(offsets: RekordboxOffsets, decks: usize) -> Result<Self, MemoryReadError> {
         let mem = crate::memory::MemReader::new()?;
 
-        let current_bpms = mem.new_values(&offsets.current_bpm[0..decks])?;
-        let sample_positions = mem.new_values(&offsets.sample_position[0..decks])?;
+        let current_bpms = mem.new_pointerchain_values(&offsets.current_bpm[0..decks]);
+        let sample_positions = mem.new_pointerchain_values(&offsets.sample_position[0..decks]);
         let track_infos = mem.new_pointerchain_values(&offsets.track_info[0..decks]);
         let anlz_paths = mem.new_pointerchain_values(&offsets.anlz_path[0..decks]);
 
         let deckcount = current_bpms.len();
 
-        let masterdeck_index_val: Value<u8> = mem.new_value(&offsets.masterdeck_index)?;
-
         Ok(Self {
             current_bpms,
             sample_positions,
-            masterdeck_index: masterdeck_index_val,
+            masterdeck_index: offsets.masterdeck_index,
             deckcount,
             track_infos,
             anlz_paths,
@@ -60,6 +59,21 @@ impl Rekordbox {
             mem
         })
     }
+
+}
+
+trait RekordboxSource {
+    fn deck_count(&self) -> usize;
+    fn phrase_parser(&self) -> &PhraseParser;
+    fn read_timing_data(&self, deck: usize) -> Result<TimingDataRaw, MemoryReadError>;
+    fn read_masterdeck_index(&self) -> Result<usize, MemoryReadError>;
+    fn get_track_infos(&self) -> Result<Vec<TrackInfo>, MemoryReadError>;
+    fn get_anlz_paths(&self, loaded: &[bool]) -> Result<Vec<String>, MemoryReadError>;
+}
+
+impl RekordboxSource for Rekordbox {
+    fn deck_count(&self) -> usize { self.deckcount }
+    fn phrase_parser(&self) -> &PhraseParser { &self.phraseparser }
 
     fn read_timing_data(&self, deck: usize) -> Result<TimingDataRaw, MemoryReadError> {
         let sample_position = self.sample_positions[deck].read(&self.mem)?;
@@ -72,15 +86,28 @@ impl Rekordbox {
     }
 
     fn read_masterdeck_index(&self) -> Result<usize, MemoryReadError> {
-        Ok(self.masterdeck_index.read(&self.mem)? as usize)
+        match &self.masterdeck_index {
+            MasterDeckOffset::Index(pointer) => {
+                Ok(optional_pointer_read(self.mem.new_value::<u8>(pointer).and_then(|value| value.read(&self.mem)))?
+                    .map(usize::from).unwrap_or(usize::MAX))
+            }
+            MasterDeckOffset::PointerMatch { current, decks } => {
+                let master = optional_pointer_read(self.mem.new_value::<usize>(current).and_then(|value| value.read(&self.mem)))?
+                    .unwrap_or(0);
+                match_master_pointer(master, self.deckcount.min(decks.len()), |deck| {
+                    optional_pointer_read(self.mem.resolve_address(&decks[deck]))
+                })
+            }
+        }
     }
 
     fn get_track_infos(&self) -> Result<Vec<TrackInfo>, MemoryReadError> {
         (0..self.deckcount)
             .map(|i| {
-                let raw = self.track_infos[i]
-                    .read(&self.mem)?
-                    .into_iter()
+                let Some(raw) = optional_pointer_read(self.track_infos[i].read(&self.mem))? else {
+                    return Ok(TrackInfo::default());
+                };
+                let raw = raw.into_iter()
                     .take_while(|x| *x != 0x00)
                     .collect::<Vec<u8>>();
                 let text = String::from_utf8(raw).unwrap_or_else(|_| "ERR".to_string());
@@ -98,17 +125,68 @@ impl Rekordbox {
             .collect()
     }
 
-    fn get_anlz_paths(&self) -> Result<Vec<String>, MemoryReadError> {
+    fn get_anlz_paths(&self, loaded: &[bool]) -> Result<Vec<String>, MemoryReadError> {
         (0..self.deckcount)
             .map(|i| {
-                let raw = self.anlz_paths[i]
-                    .read(&self.mem)?
-                    .into_iter()
+                if !loaded[i] { return Ok(String::new()); }
+                let Some(raw) = optional_pointer_read(self.anlz_paths[i].read(&self.mem))? else {
+                    return Ok(String::new());
+                };
+                let raw = raw.into_iter()
                     .take_while(|x| *x != 0x00)
                     .collect::<Vec<u8>>();
                 Ok(String::from_utf8(raw).unwrap_or_else(|_| "ERR".to_string()))
             })
             .collect()
+    }
+}
+
+fn match_master_pointer<E>(
+    master: usize,
+    deckcount: usize,
+    mut resolve_deck: impl FnMut(usize) -> Result<Option<usize>, E>,
+) -> Result<usize, E> {
+    if master != 0 {
+        for deck in 0..deckcount {
+            if resolve_deck(deck)? == Some(master) {
+                return Ok(deck);
+            }
+        }
+    }
+    // The update loop already treats an out-of-range index as no active master.
+    Ok(usize::MAX)
+}
+
+#[cfg(test)]
+mod master_pointer_tests {
+    use super::match_master_pointer;
+
+    #[test]
+    fn master_switches_by_identity_and_respects_active_decks() {
+        let objects = [0x10C0, 0x20C0, 0x30C0, 0x40C0];
+        for (master, count, expected) in [
+            (0x10C0, 2, 0), (0x20C0, 2, 1), (0x40C0, 4, 3),
+            (0x30C0, 2, usize::MAX), (0x90C0, 4, usize::MAX),
+        ] {
+            assert_eq!(match_master_pointer(master, count, |deck| {
+                assert!(deck < count);
+                Ok::<_, ()>(Some(objects[deck]))
+            }), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn an_empty_first_deck_does_not_hide_a_loaded_second_master() {
+        assert_eq!(match_master_pointer(0x20C0, 2, |deck| {
+            Ok::<_, ()>(if deck == 0 { None } else { Some(0x20C0) })
+        }), Ok(1));
+        assert_eq!(match_master_pointer(0x20C0, 2, |_| Ok::<_, ()>(None)), Ok(usize::MAX));
+    }
+
+    #[test]
+    fn no_master_needs_no_deck_reads_and_memory_errors_propagate() {
+        assert_eq!(match_master_pointer::<()>(0, 4, |_| panic!("must not read")), Ok(usize::MAX));
+        assert_eq!(match_master_pointer(0x10C0, 2, |_| Err("unreadable")), Err("unreadable"));
     }
 }
 
@@ -302,13 +380,182 @@ impl BeatKeeper {
 
     fn update(
         &mut self,
-        rb: &Rekordbox,
+        rb: &impl RekordboxSource,
         slow_update: bool,
     ) -> Result<(), MemoryReadError> {
         // let masterdeck_index_changed = self.masterdeck_index.set(td.masterdeck_index as usize);
         let masterdeck_index_changed = self.masterdeck_index.set(rb.read_masterdeck_index()?);
-        if self.masterdeck_index.value >= rb.deckcount {
-            return Ok(()); // No master deck selected - rekordbox is not initialised
+        if masterdeck_index_changed {
+            self.master_td_tracker = TrackingDataTracker::new();
+        }
+
+        let mut masterdeck_track_changed = false;
+
+        if slow_update {
+            for (i, track) in rb.get_track_infos()?.into_iter().enumerate() {
+                if self.track_infos[i].set(track) {
+                    for module in &mut self.running_modules {
+                        module.track_changed(&self.track_infos[i].value, i);
+                        module.time_update(0.0, i);
+                        module.phrase_changed("", i);
+                        module.next_phrase_changed("", i);
+                        module.next_phrase_in(0, i);
+                    }
+                    self.track_trackers[i] = TrackTracker::new();
+                    self.track_trackers[i].track_changed = true;
+                    self.td_trackers[i] = TrackingDataTracker::new();
+                    if self.masterdeck_index.value == i {
+                        self.master_td_tracker = TrackingDataTracker::new();
+                    }
+                    masterdeck_track_changed |= self.masterdeck_index.value == i;
+                }
+            }
+
+
+            let mut anlz_file_updates = [false; 4];
+            while let Ok(u) = self.watcher_rx.try_recv(){
+                match u {
+                    Ok(event) => {
+                        if let Some(path) = event.paths.first() {
+                            let path = path.to_string_lossy().replace("\\", "/");
+                            if let Some(i) = self.anlz_paths.iter().position(|x| x.value == path || x.value.replace(".DAT", ".EXT") == path) {
+                                anlz_file_updates[i] = true;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.logger.err(&format!("Watcher error: {e}"));
+                    }
+                }
+            }
+
+            let loaded: Vec<bool> = self.track_infos[..self.decks].iter()
+                .map(|track| track.value != TrackInfo::default()).collect();
+            for (i, path) in rb.get_anlz_paths(&loaded)?.into_iter().enumerate() {
+                // Empty metadata is authoritative during unload, even if an old path lingers.
+                let path = if self.track_infos[i].value == TrackInfo::default() { String::new() } else { path };
+                let retry_due = self.track_trackers[i].analysis_retry_at
+                    .is_some_and(|deadline| std::time::Instant::now() >= deadline);
+                if self.anlz_paths[i].value != path || anlz_file_updates[i] || self.track_trackers[i].track_changed || retry_due {
+                    self.track_trackers[i].beatgrid = None;
+                    self.track_trackers[i].songstructure = None;
+                    self.track_trackers[i].track_changed = false;
+                    self.track_trackers[i].analysis_retry_at = None;
+                    if self.anlz_paths[i].value != path {
+                        self.logger.debug(&format!("Deck {i} ANLZ file path changed: {path}"));
+
+                        // Only unwatch if there was a previous path (not empty)
+                        if !self.anlz_paths[i].value.is_empty() {
+                            self.watcher.unwatch(std::path::Path::new(&self.anlz_paths[i].value)).unwrap_or_else(|e| {
+                                self.logger.err(&format!("Deck {i}: Failed to unwatch path {}: {}", &self.anlz_paths[i].value, e));
+                            });
+                            self.watcher.unwatch(std::path::Path::new(&self.anlz_paths[i].value.replace(".DAT", ".EXT"))).unwrap_or_else(|e| {
+                                self.logger.err(&format!("Deck {i}: Failed to unwatch path {}: {}", &self.anlz_paths[i].value.replace(".DAT", ".EXT"), e));
+                            });
+                        }
+
+                        self.anlz_paths[i].set(path);
+
+                        // Only watch if the new path is not empty
+                        if !self.anlz_paths[i].value.is_empty() {
+                            if let Err(e) = self.watcher.watch(std::path::Path::new(&self.anlz_paths[i].value), notify::RecursiveMode::NonRecursive) {
+                                self.logger.err(&format!("Deck {i}: Failed to watch path {}: {}", &self.anlz_paths[i].value, e));
+                            }
+                            if let Err(e) = self.watcher.watch(std::path::Path::new(&self.anlz_paths[i].value.replace(".DAT", ".EXT")), notify::RecursiveMode::NonRecursive) {
+                                self.logger.err(&format!("Deck {i}: Failed to watch path {}: {}", &self.anlz_paths[i].value.replace(".DAT", ".EXT"), e));
+                            }
+                        }
+                    }
+
+                    if self.anlz_paths[i].value.is_empty() {
+                        continue;
+                    }
+
+                    // Analysis may appear after a streaming track is loaded; retry without
+                    // keeping the previous track's grid or requiring an eject/reload.
+                    self.track_trackers[i].analysis_retry_at = Some(std::time::Instant::now() + Duration::from_secs(1));
+                    let Ok(bytes) = std::fs::read(&self.anlz_paths[i].value) else {
+                        self.logger.err(&format!("Failed to read anlz file for deck {i}: {}", &self.anlz_paths[i].value));
+                        self.logger.debug("Analysis is not ready; retrying in one second.");
+                        continue;
+                    };
+                    let mut reader = Cursor::new(bytes);
+                    let anlz = match rekordcrate::anlz::ANLZ::read(&mut reader){
+                        Ok(a) => a,
+                        Err(e) => {
+                            self.logger.err(&format!("Failed to parse DAT file for song {}, path {}: {e}", &self.track_infos[i].value.title, &self.anlz_paths[i].value));
+                            continue;
+                        }
+                    };
+                    for section in anlz.sections {
+                        #[allow(clippy::single_match)]
+                        match section.content {
+                            anlz::Content::BeatGrid(grid) => {
+                                self.track_trackers[i].beatgrid = Some(grid);
+                            }
+                            _ => (),
+                        }
+                    }
+
+                    let bytes = match std::fs::read(self.anlz_paths[i].value.replace(".DAT", ".EXT")) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            self.logger.err(&format!("Failed to read EXT file for song {}, path {}: {e}", &self.track_infos[i].value.title, &self.anlz_paths[i].value));
+                            continue;
+                        }
+                    };
+
+                    let mut reader = Cursor::new(bytes);
+                    let anlz = match rekordcrate::anlz::ANLZ::read(&mut reader) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            self.logger.err(&format!("Failed to parse EXT file for song {}, path {}: {e}", &self.track_infos[i].value.title, &self.anlz_paths[i].value.replace(".DAT", ".EXT")));
+                            continue;
+                        }
+                    };
+                    for section in anlz.sections {
+                        #[allow(clippy::single_match)]
+                        match section.content {
+                            anlz::Content::SongStructure(phrases) => {
+                                self.track_trackers[i].songstructure = Some(phrases.data);
+                            }
+                            _ => (),
+                        }
+                    }
+                    self.track_trackers[i].analysis_retry_at = None;
+                    if retry_due {
+                        // Initial registration can fail while a streaming analysis file
+                        // is still being created. Resume watching once it is readable.
+                        for path in [&self.anlz_paths[i].value, &self.anlz_paths[i].value.replace(".DAT", ".EXT")] {
+                            if let Err(error) = self.watcher.watch(std::path::Path::new(path), notify::RecursiveMode::NonRecursive) {
+                                self.logger.debug(&format!("Deck {i}: analysis watch unavailable: {error}"));
+                            }
+                        }
+                    }
+                }
+            }
+            for module in &mut self.running_modules {
+                module.slow_update();
+            }
+        }
+
+
+        if masterdeck_index_changed || masterdeck_track_changed {
+            let empty = TrackInfo::default();
+            let track = if self.masterdeck_index.value < rb.deck_count() {
+                &self.track_infos[self.masterdeck_index.value].value
+            } else {
+                &empty
+            };
+            self.logger
+                .debug(&format!("Master track changed: {track:?}"));
+            for module in &mut self.running_modules {
+                module.track_changed_master(track);
+                module.time_update_master(0.0);
+                module.phrase_changed_master("");
+                module.next_phrase_changed_master("");
+                module.next_phrase_in_master(0);
+            }
         }
 
         // let mut tracker_data = None;
@@ -323,10 +570,8 @@ impl BeatKeeper {
             .enumerate()
         {
             let is_master = i == self.masterdeck_index.value;
-            if is_master | self.keep_warm {
-                let res =
-                    tracker.update(rb, self.offset_samples, i);
-                let Ok(res) = res else {
+            if (is_master || self.keep_warm) && self.track_infos[i].value != TrackInfo::default() {
+                let Some(res) = optional_pointer_read(tracker.update(rb, self.offset_samples, i))? else {
                     continue;
                 };
 
@@ -420,129 +665,6 @@ impl BeatKeeper {
         }
 
 
-        let mut masterdeck_track_changed = false;
-
-        if slow_update {
-            for (i, track) in rb.get_track_infos()?.into_iter().enumerate() {
-                if self.track_infos[i].set(track) {
-                    for module in &mut self.running_modules {
-                        module.track_changed(&self.track_infos[i].value, i);
-                    }
-                    self.track_trackers[i].track_changed = true;
-                    masterdeck_track_changed |= self.masterdeck_index.value == i;
-                }
-            }
-
-
-            let mut anlz_file_updates = [false; 4];
-            while let Ok(u) = self.watcher_rx.try_recv(){
-                match u {
-                    Ok(event) => {
-                        if let Some(path) = event.paths.first() {
-                            let path = path.to_string_lossy().replace("\\", "/");
-                            if let Some(i) = self.anlz_paths.iter().position(|x| x.value == path || x.value.replace(".DAT", ".EXT") == path) {
-                                anlz_file_updates[i] = true;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        self.logger.err(&format!("Watcher error: {e}"));
-                    }
-                }
-            }
-
-            for (i, path) in rb.get_anlz_paths()?.into_iter().enumerate() {
-                if self.anlz_paths[i].value != path || anlz_file_updates[i] {
-                    if self.anlz_paths[i].value != path {
-                        self.logger.debug(&format!("Deck {i} ANLZ file path changed: {path}"));
-
-                        // Only unwatch if there was a previous path (not empty)
-                        if !self.anlz_paths[i].value.is_empty() {
-                            self.watcher.unwatch(std::path::Path::new(&self.anlz_paths[i].value)).unwrap_or_else(|e| {
-                                self.logger.err(&format!("Deck {i}: Failed to unwatch path {}: {}", &self.anlz_paths[i].value, e));
-                            });
-                            self.watcher.unwatch(std::path::Path::new(&self.anlz_paths[i].value.replace(".DAT", ".EXT"))).unwrap_or_else(|e| {
-                                self.logger.err(&format!("Deck {i}: Failed to unwatch path {}: {}", &self.anlz_paths[i].value.replace(".DAT", ".EXT"), e));
-                            });
-                        }
-
-                        self.anlz_paths[i].set(path);
-
-                        // Only watch if the new path is not empty
-                        if !self.anlz_paths[i].value.is_empty() {
-                            if let Err(e) = self.watcher.watch(std::path::Path::new(&self.anlz_paths[i].value), notify::RecursiveMode::NonRecursive) {
-                                self.logger.err(&format!("Deck {i}: Failed to watch path {}: {}", &self.anlz_paths[i].value, e));
-                            }
-                            if let Err(e) = self.watcher.watch(std::path::Path::new(&self.anlz_paths[i].value.replace(".DAT", ".EXT")), notify::RecursiveMode::NonRecursive) {
-                                self.logger.err(&format!("Deck {i}: Failed to watch path {}: {}", &self.anlz_paths[i].value.replace(".DAT", ".EXT"), e));
-                            }
-                        }
-                    }
-
-                    // TODO watch out here, there's probably loads of things that can go wrong
-                    let Ok(bytes) = std::fs::read(&self.anlz_paths[i].value) else {
-                        self.logger.err(&format!("Failed to read anlz file for deck {i}: {}", &self.anlz_paths[i].value));
-                        self.logger.err("If you are loading a new streaming track for the first time, eject and load it again.");
-                        continue;
-                    };
-                    let mut reader = Cursor::new(bytes);
-                    let anlz = match rekordcrate::anlz::ANLZ::read(&mut reader){
-                        Ok(a) => a,
-                        Err(e) => {
-                            self.logger.err(&format!("Failed to parse DAT file for song {}, path {}: {e}", &self.track_infos[i].value.title, &self.anlz_paths[i].value));
-                            continue;
-                        }
-                    };
-                    for section in anlz.sections {
-                        #[allow(clippy::single_match)]
-                        match section.content {
-                            anlz::Content::BeatGrid(grid) => {
-                                self.track_trackers[i].beatgrid = Some(grid);
-                            }
-                            _ => (),
-                        }
-                    }
-
-                    let bytes = match std::fs::read(self.anlz_paths[i].value.replace(".DAT", ".EXT")) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            self.logger.err(&format!("Failed to read EXT file for song {}, path {}: {e}", &self.track_infos[i].value.title, &self.anlz_paths[i].value));
-                            continue;
-                        }
-                    };
-
-                    let mut reader = Cursor::new(bytes);
-                    let anlz = match rekordcrate::anlz::ANLZ::read(&mut reader) {
-                        Ok(a) => a,
-                        Err(e) => {
-                            self.logger.err(&format!("Failed to parse EXT file for song {}, path {}: {e}", &self.track_infos[i].value.title, &self.anlz_paths[i].value.replace(".DAT", ".EXT")));
-                            continue;
-                        }
-                    };
-                    for section in anlz.sections {
-                        #[allow(clippy::single_match)]
-                        match section.content {
-                            anlz::Content::SongStructure(phrases) => {
-                                self.track_trackers[i].songstructure = Some(phrases.data);
-                            }
-                            _ => (),
-                        }
-                    }
-                }
-            }
-            for module in &mut self.running_modules {
-                module.slow_update();
-            }
-        }
-
-        if masterdeck_index_changed || masterdeck_track_changed {
-            let track = &self.track_infos[self.masterdeck_index.value].value;
-            self.logger
-                .debug(&format!("Master track changed: {track:?}"));
-            for module in &mut self.running_modules {
-                module.track_changed_master(track);
-            }
-        }
 
         Ok(())
     }
@@ -559,6 +681,9 @@ impl BeatKeeper {
             ""
         };
         match e.error_type {
+            MemoryReadErrorType::NullPointer => {
+                self.logger.debug("Rekordbox objects are not initialised yet");
+            }
             MemoryReadErrorType::ProcessNotFound => {
                 self.logger.err("Rekordbox process not found!");
             }
@@ -609,6 +734,7 @@ struct TrackTracker {
     track_changed: bool, // External flag to indicate that the track has changed
     beatgrid: Option<BeatGrid>,
     songstructure: Option<rekordcrate::anlz::SongStructureData>,
+    analysis_retry_at: Option<std::time::Instant>,
 }
 
 impl TrackTracker {
@@ -617,12 +743,13 @@ impl TrackTracker {
             track_changed: false,
             beatgrid: None,
             songstructure: None,
+            analysis_retry_at: None,
         }
     }
 
     fn update(
         &mut self,
-        rb: &Rekordbox,
+        rb: &impl RekordboxSource,
         offset_samples: i64,
         deck: usize,
     ) -> Result<TrackTrackerResult, MemoryReadError> {
@@ -638,7 +765,7 @@ impl TrackTracker {
 
         let time_now = (td.sample_position + offset_samples) as f32 / 44100.;
         let mut beat_idx: usize = 0;
-        if let Some(grid) = &self.beatgrid {
+        if let Some(grid) = self.beatgrid.as_ref().filter(|grid| !grid.beats.is_empty()) {
             for gridbeat in grid.beats.iter() {
                 if gridbeat.time as f32 / 1000. >= time_now {
                     break;
@@ -670,7 +797,7 @@ impl TrackTracker {
         };
 
         let mut phrase_idx: usize = 0;
-        if let Some(songstructure) = &self.songstructure {
+        if let Some(songstructure) = self.songstructure.as_ref().filter(|structure| !structure.phrases.is_empty()) {
             // println!("Song structure: {:?}", songstructure);
             for phrase in songstructure.phrases.iter() {
                 // println!("beat {} / {beat_idx}", phrase.beat);
@@ -681,17 +808,21 @@ impl TrackTracker {
             }
             phrase_idx = phrase_idx.saturating_sub(1);
             // println!("{phrase_idx} {beat_idx} {:?}", &songstructure.phrases[phrase_idx].kind);
-            // println!("Phrase: {beat_num} {}", rb.phraseparser.get_phrase_name(&songstructure.mood, &songstructure.phrases[phrase_idx]));
-            tout.phrase = rb.phraseparser.get_phrase_name(&songstructure.mood, &songstructure.phrases[phrase_idx]);
+            // println!("Phrase: {beat_num} {}", rb.phrase_parser().get_phrase_name(&songstructure.mood, &songstructure.phrases[phrase_idx]));
+            tout.phrase = rb.phrase_parser().get_phrase_name(&songstructure.mood, &songstructure.phrases[phrase_idx]);
             if phrase_idx + 1 < songstructure.phrases.len() {
                 let next_phrase = &songstructure.phrases[phrase_idx + 1];
                 let next_phrase_in = next_phrase.beat as i32 - beat_num as i32;
-                tout.next_phrase = rb.phraseparser.get_phrase_name(&songstructure.mood, next_phrase);
+                tout.next_phrase = rb.phrase_parser().get_phrase_name(&songstructure.mood, next_phrase);
                 tout.next_phrase_in = next_phrase_in;
-                // println!("{}: {next_phrase_in}", rb.phraseparser.get_phrase_name(&songstructure.mood, next_phrase));
+                // println!("{}: {next_phrase_in}", rb.phrase_parser().get_phrase_name(&songstructure.mood, next_phrase));
             }
         }
 
         Ok(tout)
     }
 }
+
+#[cfg(test)]
+#[path = "beatkeeper_tests.rs"]
+mod empty_deck_tests;

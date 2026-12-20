@@ -50,7 +50,7 @@ Some other settings you will probably want to tune:
 ## MacOS community supported versions (Apple Silicon only)
 | Rekordbox Version |
 | ----- |
-| `7.2.18`, `7.2.17`, `7.2.8` |
+| `7.2.20` (build `7.2.20.0354`, decks 1–2 validated), `7.2.18`, `7.2.17`, `7.2.8` |
 
 # Supported protocols
 These are the available output modules together with what data can be sent with each. Transport export refers to sending the current beat timing, Track info is Title/Album/Artist and Phrase is the phrase analysis you can see under the waveform.
@@ -111,6 +111,9 @@ Address to send OSC messages to. Default is 127.0.0.1:4460
 
 - `osc.send_every_nth <int>`
 Will throttle messages to only send every update_rate/send_every_nth. While tracking might run at 120Hz, OSC probably only needs to be sent at 60Hz (2) or 30Hz (4), so default of 2 is good.
+
+- `osc.metadata_interval <seconds>`
+Resends the latest known title, artist, and album for each deck and the master at this interval, including while paused. Set `0` to send only on changes (the default when omitted); the included config uses `1.0`. Changes still send immediately. Empty metadata after an unload is also repeated so receivers can clear stale tracks. This interval is independent of `osc.send_every_nth` and is checked on each keeper update.
 
 - `osc.phrase_output_format <int/string/float>`
 What format to send the phrase as. If int/float, it will map the phrase to an OSC int/float according to the table below. If set to string, it will send the full name of the phrase. See [DeepSymmetry Docs](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html#song-structure-tag) for more details.

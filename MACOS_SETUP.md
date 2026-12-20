@@ -2,30 +2,66 @@
 
 ## Configuration
 
-You'll need to update the config to look for Rekordbox 7.2.8. The default config is for Windows.
+the config now selects rekordbox `7.2.20` with two decks. the new arm64 offsets
+were discovered on build `7.2.20.0354`; other builds with the same short version
+have not been verified.
+
+the modified app is installed separately as
+`/Applications/rekordbox 7/rekordbox - memory access.app`. run that copy, and keep
+other rekordbox instances closed: the memory backend selects a process by name.
+
+empty decks are allowed: null deck pointers are treated as unloaded, and the
+other decks keep updating. ejecting a track clears its metadata and cached
+analysis; loading another resolves fresh timing pointers automatically. real
+memory-access failures still trigger the reconnect path. analysis files that
+are not ready yet are retried once per second.
+
+### 7.2.20 offset validation
+
+deck 1/2 bpm, sample position, title/artist, and analysis paths were checked
+against the running copy. changing deck 1 from 148 to 149 bpm changed the memory
+value accordingly; playback advanced the sample position. both analysis paths
+pointed to existing `.DAT` and `.EXT` files with `PMAI` headers. deck 3/4 chains
+are inferred and have not been checked with tracks loaded.
+
+the master line uses `match current | deck1 | deck2 | deck3 | deck4`: the first
+chain reads the engine's current master pointer; each remaining chain resolves
+an object's address, without reading its final field. this follows the engine's
+own comparison of the master pointer with each player's state plus `0xC0`.
+older byte-index master lines remain supported. these new offsets require the
+updated code in this checkout; older binaries cannot parse `match` lines.
+
+`cargo test --locked` passed all five tests, and `cargo build --locked` passed.
+a ten-second run of the rebuilt binary, with only the live display enabled,
+successfully read both tracks, bpms, positions, and parsed beat-grid data from
+the modified process. network and file output modules were disabled for this
+check. this was a live-session validation, not yet a restart or four-deck
+validation.
 
 ## Re-signing Rekordbox
 
-macOS prevents reading memory from other processes, even with `sudo`. This is due to:
-1. System Integrity Protection (SIP)
-2. Rekordbox being notarized by Apple
-3. Rekordbox lacking the `get-task-allow` entitlement
+the `get-task-allow` entitlement enables debugger access needed for memory reading.
+quit rekordbox, then run:
 
-Instead of disabling SIP, we re-sign Rekordbox ourselves to add the `get-task-allow` entitlement.
-Use the `resign_rekordbox.sh` script to remove the signature, update the entitlements, and re-sign.
+```sh
+bash resign_rekordbox.sh
+```
 
-What This Does
-- ✅ Removes Apple's notarization (allows library injection if needed)
-- ✅ Adds `get-task-allow` entitlement (allows memory reading)
-- ✅ Keeps all Rekordbox's original entitlements (audio, camera, etc.)
-- ⚠️  Rekordbox will show security warning on first launch (right-click → Open to bypass)
+the script targets `/Applications/rekordbox 7/rekordbox.app`. it validates the
+existing entitlements before requesting administrator access. empty or invalid
+entitlements cause it to stop without changing the app; repair/reinstall
+rekordbox before retrying in that case.
 
-After re-signing:
-- `task_for_pid()` succeeds
-- Memory reading works with `sudo ./rkbx_link`
-- All SIP protections remain active
+it adds boolean `get-task-allow=true`, preserves the other entitlements, and
+signs a staged copy with an ad-hoc signature. nested components keep their own
+signatures and entitlements. the copy must pass deep, strict signature validation
+and entitlement checks before installation. installation failures trigger
+rollback; a successful run prints the retained original backup path.
 
-This is a one-time command and will persist after reboots.
+the modified app no longer has its vendor signature, and macos may block launch.
+the script reports gatekeeper's assessment separately from signature validation.
+it does not change sip settings or guarantee that injection or memory access
+will succeed. app updates or reinstalls may replace the modified signature.
 
 ## Scanning Offsets
 
@@ -59,5 +95,5 @@ This is a one-time command and will persist after reboots.
 
 ### resign_rekordbox.sh
 
-Removes Apple notarized signature and re-signs with our own.
-Used to add the allow-get-task entitlement so we can read Rekordbox memory.
+stages and verifies an ad-hoc signed copy with the `get-task-allow` entitlement,
+then installs it while retaining the original app as a backup.

@@ -1,3 +1,33 @@
+7.2.20
+# arm64 build 7.2.20.0354; decks 1/2 live validated, 3/4 inferred only.
+# Match the engine's ISyncMaster pointer against each deck's state + C0.
+match 574B9D0 C8 448 188 | 56ABE20 0 2D8 C0 | 56ABE20 8 2D8 C0 | 56ABE20 10 2D8 C0 | 56ABE20 18 2D8 C0
+
+# Deck 1: BPM float, sample position i64, track info, analysis path
+56ABE20 0 2D8 188
+56ABE20 0 2D8 120
+56ABE20 0 280 38 90 28 100 6
+5495770 568 50 548 8 38 0
+
+# Deck 2
+56ABE20 8 2D8 188
+56ABE20 8 2D8 120
+56ABE20 8 280 38 78 28 100 6
+5495770 568 58 548 8 38 0
+
+# Deck 3 (not validated with a loaded track)
+56ABE20 10 2D8 188
+56ABE20 10 2D8 120
+56ABE20 10 280 38 50 28 100 6
+5495770 568 60 548 8 38 0
+
+# Deck 4 (not validated with a loaded track)
+56ABE20 18 2D8 188
+56ABE20 18 2D8 120
+56ABE20 18 280 38 50 28 100 6
+5495770 568 68 548 8 38 0
+
+
 7.2.18
 # Master deck 0-3 byte
 4EF7128 20 278 124

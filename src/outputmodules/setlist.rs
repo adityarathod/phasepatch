@@ -87,7 +87,7 @@ impl Setlist {
 
 impl OutputModule for Setlist {
     fn track_changed_master(&mut self, track: &TrackInfo) {
-        if self.stopped {
+        if self.stopped || *track == TrackInfo::default() {
             return;
         }
         if let Ok(mut file) = OpenOptions::new()

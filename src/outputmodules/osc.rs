@@ -1,4 +1,5 @@
 use std::net::UdpSocket;
+use std::time::{Duration, Instant};
 
 use rosc::{encoder::encode, OscMessage, OscPacket};
 
@@ -96,12 +97,50 @@ pub struct Osc {
     send_period_counter: i32,
     last_beat_master: f32,
     last_beats: Vec<f32>,
+    metadata_interval: Option<Duration>,
+    last_metadata_sent: Instant,
+    deck_metadata: [Option<TrackInfo>; 4],
+    master_metadata: Option<TrackInfo>,
 }
 
 
 
 
+// Zero preserves the original change-only behavior. Reject values that would
+// panic Duration conversion or round down to a resend on every update.
+fn parse_metadata_interval(seconds: f64) -> Result<Option<Duration>, &'static str> {
+    if seconds == 0.0 { return Ok(None); }
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err("metadata_interval must be zero or a positive finite number of seconds");
+    }
+    let duration = Duration::try_from_secs_f64(seconds)
+        .map_err(|_| "metadata_interval is too large")?;
+    if duration.is_zero() { return Err("metadata_interval is too small"); }
+    Ok(Some(duration))
+}
+
 impl Osc {
+    fn send_track_metadata(&self, prefix: &str, track: &TrackInfo) {
+        self.send_string(&format!("{prefix}/track/title"), &track.title);
+        self.send_string(&format!("{prefix}/track/artist"), &track.artist);
+        self.send_string(&format!("{prefix}/track/album"), &track.album);
+    }
+
+    fn send_metadata_if_due(&mut self, now: Instant) {
+        let Some(interval) = self.metadata_interval else { return; };
+        if now.saturating_duration_since(self.last_metadata_sent) < interval { return; }
+        // Send one snapshot after a delay, not a burst for every missed interval.
+        self.last_metadata_sent = now;
+        for (deck, track) in self.deck_metadata.iter().enumerate() {
+            if let Some(track) = track {
+                self.send_track_metadata(&format!("/{deck}"), track);
+            }
+        }
+        if let Some(track) = &self.master_metadata {
+            self.send_track_metadata("/master", track);
+        }
+    }
+
     fn send_float(&self, addr: &str, value: f32) {
         let msg = OscPacket::Message(OscMessage {
             addr: addr.to_string(),
@@ -165,6 +204,14 @@ impl Osc {
             logger.info("OSC will continue attempting to send messages");
         }
 
+        let metadata_interval = match parse_metadata_interval(conf.get_or_default("metadata_interval", 0.0_f64)) {
+            Ok(interval) => interval,
+            Err(error) => {
+                logger.err(&format!("{error}; periodic metadata disabled"));
+                None
+            }
+        };
+
         Ok(Box::new(Osc {
             socket,
             info_sent: false,
@@ -174,6 +221,10 @@ impl Osc {
             send_period_counter: 0,
             last_beat_master: 0.0,
             last_beats: vec![0.0; 4],
+            metadata_interval,
+            last_metadata_sent: Instant::now(),
+            deck_metadata: std::array::from_fn(|_| None),
+            master_metadata: None,
         }))
     }
 }
@@ -182,6 +233,7 @@ impl Osc {
 impl OutputModule for Osc {
     fn pre_update(&mut self) {
         self.send_period_counter = (self.send_period_counter + 1) % self.send_period;
+        self.send_metadata_if_due(Instant::now());
     }
 
     fn bpm_changed_master(&mut self, bpm: f32) {
@@ -262,15 +314,15 @@ impl OutputModule for Osc {
     }
 
     fn track_changed(&mut self, track: &TrackInfo, deck: usize) {
-        self.send_string(&format!("/{deck}/track/title"), &track.title);
-        self.send_string(&format!("/{deck}/track/artist"), &track.artist);
-        self.send_string(&format!("/{deck}/track/album"), &track.album);
+        if let Some(cached) = self.deck_metadata.get_mut(deck) {
+            *cached = Some(track.clone());
+        }
+        self.send_track_metadata(&format!("/{deck}"), track);
     }
 
     fn track_changed_master(&mut self, track: &TrackInfo) {
-        self.send_string("/master/track/title", &track.title);
-        self.send_string("/master/track/artist", &track.artist);
-        self.send_string("/master/track/album", &track.album);
+        self.master_metadata = Some(track.clone());
+        self.send_track_metadata("/master", track);
     }
 
     fn slow_update(&mut self) {
@@ -339,3 +391,7 @@ impl Osc{
         }
     }
 }
+
+#[cfg(test)]
+#[path = "osc_tests.rs"]
+mod tests;
