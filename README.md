@@ -1,5 +1,11 @@
 # ![Phasepatch](docs/readme-header.png)
 
+<p align="center">
+  <a href="https://github.com/adityarathod/phasepatch/releases/latest">Download</a> ·
+  <a href="MACOS_SETUP.md">Setup</a> ·
+  <a href="#attribution-and-license">Attribution and license</a>
+</p>
+
 Phasepatch is a native macOS performance monitor and signal-routing workstation for Rekordbox. It reads track metadata, position, tempo, beatgrid and song structure from the running Rekordbox process and displays analysis waveforms. It sends timing and track information to lighting and visuals software over OSC, Ableton Link, sACN and files.
 
 ![Phasepatch monitor showing two live Rekordbox decks, RGB waveforms and phrase analysis](docs/monitor-screenshot.png)
