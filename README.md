@@ -11,6 +11,8 @@ Phasepatch is a native macOS performance monitor and signal-routing workstation 
 
 ![Phasepatch monitor showing two live Rekordbox decks, RGB waveforms and phrase analysis](docs/monitor-screenshot.png)
 
+Phasepatch is an independent project and is not affiliated with AlphaTheta or Pioneer DJ.
+
 ## Installation
 
 Phasepatch targets macOS, with Apple Silicon Rekordbox support. Build the app from source using the instructions below, or extract a Phasepatch macOS archive from [releases](https://github.com/adityarathod/phasepatch/releases). Launch `Phasepatch.app` alongside a supported Rekordbox build with memory-access permissions. See [macOS setup](MACOS_SETUP.md) for the re-signing procedure and verified builds.
