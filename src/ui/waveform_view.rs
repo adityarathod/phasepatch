@@ -639,6 +639,7 @@ pub fn detail_plot(
             let first = analysis
                 .grid
                 .partition_point(|beat| beat.time < viewport.start);
+            let bar_color = rgb(0xf6d986);
             let mut last_label_x = -50.;
             for (i, marker) in analysis.grid.iter().enumerate().skip(first) {
                 if marker.time > viewport.end {
@@ -661,7 +662,7 @@ pub fn detail_plot(
                         y + top_h,
                         if is_downbeat { 0.9 } else { 0.5 },
                         wave_h,
-                        if is_downbeat { BORDER_STRONG } else { BORDER },
+                        if is_downbeat { bar_color } else { BORDER },
                     );
                 }
                 if is_downbeat && left - last_label_x > 30. && top_h >= 12. {
@@ -672,7 +673,7 @@ pub fn detail_plot(
                         x + left + 3.,
                         y + 1.,
                         w - left - 3.,
-                        TEXT_MUTED,
+                        bar_color,
                         10.,
                     );
                     last_label_x = left;
