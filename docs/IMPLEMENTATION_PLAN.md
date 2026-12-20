@@ -21,10 +21,10 @@ These are the accepted design studies, generated using two real Rekordbox demo-t
 
 | Study | Intended use |
 | --- | --- |
-| [Typography, palette and waveform modes](docs/design-study/type-color.png) | Helvetica Neue, neutral carbon surfaces, semantic color, RGB and three-band rendering. |
-| [Extended](docs/design-study/extended.png) | Default monitor. Full-width waveforms and compact metadata headers. |
-| [Stack](docs/design-study/stack.png) | Alternative with a fixed metadata rail beside each deck. |
-| [Clock](docs/design-study/clock.png) | Alternative for front-of-house glanceability and four-deck monitoring. |
+| [Typography, palette and waveform modes](design-study/type-color.png) | Helvetica Neue, neutral carbon surfaces, semantic color, RGB and three-band rendering. |
+| [Extended](design-study/extended.png) | Default monitor. Full-width waveforms and compact metadata headers. |
+| [Stack](design-study/stack.png) | Alternative with a fixed metadata rail beside each deck. |
+| [Clock](design-study/clock.png) | Alternative for front-of-house glanceability and four-deck monitoring. |
 
 The selected product name is **Phasepatch**, with the macOS application distributed as `Phasepatch.app`. The name combines musical phase and signal patching and accommodates future input sources beyond Rekordbox. Retain `rkbx_link` as the legacy executable identifier for compatibility. The archived mockups use the previous working name, and the native implementation will use Phasepatch.
 
@@ -174,13 +174,13 @@ Build the layouts on one shared deck header, metadata representation, detail ren
 
 ## 8. milestone 6 — identity, distribution and documentation
 
-**Files** — `build_app.sh`, `src/main.rs`, `src/engine.rs`, `Cargo.toml`, `assets/AppIcon.png`, `README.md`, `MACOS_SETUP.md`, `.github/workflows/release.yml`, `config`, `DESIGN.md`.
+**Files** — `build_app.sh`, `src/main.rs`, `src/engine.rs`, `Cargo.toml`, `assets/AppIcon.png`, `README.md`, `MACOS_SETUP.md`, `config`, `docs/DESIGN.md`.
 
 - Build the Phasepatch wordmark/app icon to match the neutral-carbon pro-audio identity. Use `Phasepatch` consistently in the native title bar, `Phasepatch.app` bundle filename, Finder display name, Info.plist, local-network explanation, About screen, release assets and docs. Treat the existing name and protocol identifiers independently. Retain the legacy `rkbx_link` executable and `--cli`/`--headless` paths as compatibility aliases until an intentional migration is agreed, and preserve user-configured sACN source names.
 - Decouple display name, executable name, bundle ID and persistent app-data identity in `build_app.sh`/`main.rs`. Initially reuse `~/Library/Application Support/rkbx_link`, or perform an explicit, idempotent copied migration to the Phasepatch data directory. Preserve configuration, offsets, saved relative/absolute file destinations, setlists and existing data. Keep user-edited config out of bundled release defaults.
 - Keep the Phasepatch app release/version check independent. Compile the reviewed macOS-specific offset table into the executable, remove the upstream license and download workflow, and let the operator select the matching built-in version before reconnecting. Redact sensitive values from diagnostics.
 - Stage a new bundle before replacing a previous build. Generate the iconset, include necessary config/offset resources and licensing/setup documentation, and validate `Info.plist`, executable/resource paths and code signing. Retain the existing GPL-3.0 license text and upstream attribution. Keep the existing Rekordbox re-signing workflow explicit, with instructions for the operator and a validated modified copy where applicable.
-- Update the README with actual supported source versions, 1–4 configured versus visible decks, installation, legacy CLI usage, output protocol details, view controls and troubleshooting. Update `DESIGN.md` from the shipped native UI after review, replacing the prior visual-system description with the accepted neutral-carbon tokens, typography and component rules.
+- Update the README with actual supported source versions, 1–4 configured versus visible decks, installation, legacy CLI usage, output protocol details, view controls and troubleshooting. Update `docs/DESIGN.md` from the shipped native UI after review, replacing the prior visual-system description with the accepted neutral-carbon tokens, typography and component rules.
 
 **Milestone gate** — Signed `.app` launches from Finder and the legacy binary launches with the old flags/config. Repeated installation/migration preserves operator data and output behavior. No misleading upstream update availability, license exposure or invalid macOS offset replacement. Documentation, attribution and final visual identity match the delivered application.
 

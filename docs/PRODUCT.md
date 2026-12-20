@@ -38,7 +38,7 @@ Phasepatch is the independent product identity for the entire project, distribut
 
 - `README.md` and `config` document the supported workflows and protocol options.
 - `src/engine.rs`, `src/beatkeeper.rs`, and `src/outputmodules/` define the available runtime data and operations.
-- `src/ui/` and `DESIGN.md` capture the existing desktop interface.
+- `src/ui/` and [DESIGN.md](DESIGN.md) capture the existing desktop interface.
 
 ## Product Principles
 

@@ -1,6 +1,6 @@
 # Phasepatch design system
 
-Phasepatch is a native macOS performance monitor. The accepted [design studies](docs/design-study) define the visual direction, with real analysis data rendered on GPUI canvases. Workspaces share a compact toolbar, stable navigation and persistent timing/source/output footer.
+Phasepatch is a native macOS performance monitor. The accepted [design studies](design-study) define the visual direction, with real analysis data rendered on GPUI canvases. Workspaces share a compact toolbar, stable navigation and persistent timing/source/output footer.
 
 ## Neutral carbon palette
 
